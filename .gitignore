@@ -2,3 +2,14 @@ target/
 node_modules/
 *.keystore
 *.jks
+# generated / downloaded data
+/data/raw/
+/assets/world.tmw
+# android build outputs
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/app/src/main/jniLibs/
+/android/local.properties
+*.apk
+

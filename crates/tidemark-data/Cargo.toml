@@ -1,0 +1,20 @@
+[package]
+name = "tidemark-data"
+description = "Converts Natural Earth boundaries into the Tidemark world pack"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "tidemark-data"
+path = "src/main.rs"
+
+[dependencies]
+tidemark-core.workspace = true
+anyhow.workspace = true
+shapefile = "0.9"
+earcutr = "0.5"
+
+[dev-dependencies]
+proptest.workspace = true
