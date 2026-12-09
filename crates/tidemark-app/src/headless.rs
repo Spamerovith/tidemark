@@ -25,7 +25,7 @@ impl Headless {
             Some("vulkan") => wgpu::Backends::VULKAN,
             _ => wgpu::Backends::all(),
         };
-        let (gpu, _) = Gpu::new(backends, None)?;
+        let (gpu, _) = Gpu::new(backends, None, None)?;
         let logical = [size.0 as f32 / dpr, size.1 as f32 / dpr];
         let mut core = Core::new(world, logical, dpr);
         core.resize(logical, dpr, [0.0; 4]);

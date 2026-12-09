@@ -2480,6 +2480,7 @@ dependencies = [
 name = "tidemark-app"
 version = "0.2.0"
 dependencies = [
+ "android-activity",
  "android_logger",
  "bytemuck",
  "env_logger",
@@ -2487,9 +2488,9 @@ dependencies = [
  "jni 0.21.1",
  "log",
  "lyon",
- "ndk-context",
  "png",
  "pollster",
+ "raw-window-handle",
  "ron",
  "serde",
  "serde_json",

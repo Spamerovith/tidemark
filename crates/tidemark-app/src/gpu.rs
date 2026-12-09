@@ -13,30 +13,23 @@ pub struct Gpu {
 }
 
 impl Gpu {
-    /// Create a context for the given backends. If `window` is given, a
-    /// surface is created first so the adapter can present to it.
+    /// Create a context for the given backends. `display` is the platform
+    /// display connection (required by GLES to present); `make_surface`
+    /// creates the window surface so the adapter can be checked against it.
     pub fn new(
         backends: wgpu::Backends,
-        window: Option<(
-            Arc<winit::window::Window>,
-            winit::event_loop::OwnedDisplayHandle,
-        )>,
+        display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>,
+        make_surface: Option<crate::shell::SurfaceFactory>,
     ) -> Result<(Gpu, Option<wgpu::Surface<'static>>), String> {
-        let mut desc = match &window {
-            Some((_, display)) => {
-                wgpu::InstanceDescriptor::new_with_display_handle(Box::new(display.clone()))
-            }
+        let mut desc = match display {
+            Some(d) => wgpu::InstanceDescriptor::new_with_display_handle(d),
             None => wgpu::InstanceDescriptor::new_without_display_handle(),
         };
         desc.backends = backends;
         desc.flags = wgpu::InstanceFlags::empty();
         let instance = wgpu::Instance::new(desc);
-        let surface = match window {
-            Some((w, _)) => Some(
-                instance
-                    .create_surface(w)
-                    .map_err(|e| format!("surface: {e}"))?,
-            ),
+        let surface = match make_surface {
+            Some(f) => Some(f(&instance)?),
             None => None,
         };
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {

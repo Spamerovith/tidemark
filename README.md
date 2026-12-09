@@ -31,7 +31,8 @@
 ```
 crates/tidemark-core   модель карты, пакет мира (бинарный), индекс для тапа, состояние + undo/redo, сохранения
 crates/tidemark-data   конвертер Natural Earth -> assets/world.tmw (топология общих границ, слияние мелких провинций, триангуляция)
-crates/tidemark-app    клиент: winit + wgpu, свой UI (taffy, glyphon, lyon), жесты, экраны
+crates/tidemark-app    клиент: wgpu, свой UI (taffy, glyphon, lyon), жесты, экраны;
+                       на Android цикл событий на android-activity (NativeActivity), на ПК — winit
 android/               минимальный Gradle-проект (NativeActivity, без Java-кода), манифест, иконка, подпись
 scripts/               загрузка данных, сборка пакета мира и APK
 design/                макеты интерфейса

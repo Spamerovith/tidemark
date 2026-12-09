@@ -13,30 +13,19 @@ pub mod map_gfx;
 pub mod platform;
 pub mod render;
 pub mod screens;
+pub mod shell;
 pub mod strings;
 pub mod ui;
 
 #[cfg(target_os = "android")]
-#[no_mangle]
-fn android_main(app: winit::platform::android::activity::AndroidApp) {
-    use winit::event_loop::EventLoop;
-    use winit::platform::android::EventLoopBuilderExtAndroid;
+pub mod android;
+#[cfg(not(target_os = "android"))]
+pub mod desktop;
 
-    platform::set_app(app.clone());
-    platform::init_logging();
-    log::info!("Tidemark {} starting", env!("CARGO_PKG_VERSION"));
-    let event_loop = match EventLoop::builder().with_android_app(app).build() {
-        Ok(e) => e,
-        Err(e) => {
-            log::error!("event loop: {e}");
-            return;
-        }
-    };
-    event_loop.set_control_flow(winit::event_loop::ControlFlow::Wait);
-    let mut a = app::App::new();
-    if let Err(e) = event_loop.run_app(&mut a) {
-        log::error!("event loop ended: {e}");
-    }
+#[cfg(target_os = "android")]
+#[no_mangle]
+fn android_main(app: android_activity::AndroidApp) {
+    android::main(app);
 }
 
 /// Desktop entry point (development and screenshots).
@@ -55,10 +44,7 @@ pub fn desktop_main() {
         }
         return;
     }
-    let event_loop = winit::event_loop::EventLoop::new().expect("event loop");
-    event_loop.set_control_flow(winit::event_loop::ControlFlow::Wait);
-    let mut a = app::App::new();
-    event_loop.run_app(&mut a).expect("run");
+    desktop::run();
 }
 
 /// Render the main screens to PNG files (uses a temporary user data dir).

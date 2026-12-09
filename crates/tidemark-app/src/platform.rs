@@ -5,14 +5,20 @@ use std::path::PathBuf;
 #[cfg(target_os = "android")]
 mod imp {
     use std::path::PathBuf;
-    use std::sync::OnceLock;
+    use std::sync::RwLock;
 
-    use winit::platform::android::activity::AndroidApp;
+    use android_activity::AndroidApp;
 
-    static APP: OnceLock<AndroidApp> = OnceLock::new();
+    /// The current activity's app handle. Replaced on every `android_main`
+    /// because the system may recreate the activity inside the same process.
+    static APP: RwLock<Option<AndroidApp>> = RwLock::new(None);
 
     pub fn set_app(app: AndroidApp) {
-        let _ = APP.set(app);
+        *APP.write().unwrap() = Some(app);
+    }
+
+    fn app() -> Option<AndroidApp> {
+        APP.read().unwrap().clone()
     }
 
     pub fn init_logging() {
@@ -27,14 +33,14 @@ mod imp {
     }
 
     pub fn data_dir() -> PathBuf {
-        APP.get()
+        app()
             .and_then(|a| a.internal_data_path())
             .unwrap_or_else(|| PathBuf::from("/data/local/tmp/tidemark"))
     }
 
     pub fn load_asset(name: &str) -> Result<Vec<u8>, String> {
         use std::io::Read;
-        let app = APP.get().ok_or("no app")?;
+        let app = app().ok_or("no app")?;
         let cname = std::ffi::CString::new(name).map_err(|e| e.to_string())?;
         let mut asset = app
             .asset_manager()
@@ -46,26 +52,46 @@ mod imp {
     }
 
     /// Back on the main menu: send the task to the background like Home.
-    pub fn leave(el: &winit::event_loop::ActiveEventLoop) {
+    pub fn leave() {
         if let Err(e) = move_task_to_back() {
             log::warn!("moveTaskToBack: {e}");
-            el.exit();
         }
     }
 
-    fn move_task_to_back() -> Result<(), jni::errors::Error> {
-        use jni::objects::{JObject, JValue};
-        let ctx = ndk_context::android_context();
-        let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }?;
-        let mut env = vm.attach_current_thread()?;
-        let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
-        env.call_method(&activity, "moveTaskToBack", "(Z)Z", &[JValue::Bool(1)])?;
-        Ok(())
+    /// Run `f` with a JNI env and the Activity object; clears any pending
+    /// Java exception so a failed call can never abort the process.
+    fn with_activity<T>(
+        f: impl FnOnce(&mut jni::JNIEnv, &jni::objects::JObject) -> Result<T, jni::errors::Error>,
+    ) -> Result<T, String> {
+        let app = app().ok_or("no app")?;
+        // SAFETY: android-activity guarantees valid JavaVM / Activity pointers for the app's lifetime.
+        let vm =
+            unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) }.map_err(|e| e.to_string())?;
+        let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
+        let activity = unsafe { jni::objects::JObject::from_raw(app.activity_as_ptr().cast()) };
+        let r = f(&mut env, &activity);
+        if env.exception_check().unwrap_or(false) {
+            let _ = env.exception_describe();
+            let _ = env.exception_clear();
+        }
+        r.map_err(|e| e.to_string())
+    }
+
+    fn move_task_to_back() -> Result<(), String> {
+        with_activity(|env, activity| {
+            env.call_method(
+                activity,
+                "moveTaskToBack",
+                "(Z)Z",
+                &[jni::objects::JValue::Bool(1)],
+            )?;
+            Ok(())
+        })
     }
 
     /// System bar and display cutout insets in physical px: top, right, bottom, left.
     pub fn insets_px() -> [f32; 4] {
-        match insets_jni() {
+        match with_activity(insets_jni) {
             Ok(v) => v,
             Err(e) => {
                 log::warn!("insets: {e}");
@@ -74,14 +100,12 @@ mod imp {
         }
     }
 
-    fn insets_jni() -> Result<[f32; 4], jni::errors::Error> {
-        use jni::objects::JObject;
-        let ctx = ndk_context::android_context();
-        let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }?;
-        let mut env = vm.attach_current_thread()?;
-        let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
+    fn insets_jni(
+        env: &mut jni::JNIEnv,
+        activity: &jni::objects::JObject,
+    ) -> Result<[f32; 4], jni::errors::Error> {
         let window = env
-            .call_method(&activity, "getWindow", "()Landroid/view/Window;", &[])?
+            .call_method(activity, "getWindow", "()Landroid/view/Window;", &[])?
             .l()?;
         let decor = env
             .call_method(&window, "getDecorView", "()Landroid/view/View;", &[])?
@@ -97,15 +121,18 @@ mod imp {
         if insets.is_null() {
             return Ok([0.0; 4]);
         }
-        let mut get = |m: &str| -> Result<f32, jni::errors::Error> {
-            Ok(env.call_method(&insets, m, "()I", &[])?.i()? as f32)
-        };
-        let mut v = [
-            get("getSystemWindowInsetTop")?,
-            get("getSystemWindowInsetRight")?,
-            get("getSystemWindowInsetBottom")?,
-            get("getSystemWindowInsetLeft")?,
-        ];
+        let mut v = [0.0f32; 4];
+        for (i, m) in [
+            "getSystemWindowInsetTop",
+            "getSystemWindowInsetRight",
+            "getSystemWindowInsetBottom",
+            "getSystemWindowInsetLeft",
+        ]
+        .iter()
+        .enumerate()
+        {
+            v[i] = env.call_method(&insets, m, "()I", &[])?.i()? as f32;
+        }
         let sdk = env
             .get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?
             .i()?;
@@ -119,17 +146,16 @@ mod imp {
                 )?
                 .l()?;
             if !cut.is_null() {
-                let mut c = |m: &str| -> Result<f32, jni::errors::Error> {
-                    Ok(env.call_method(&cut, m, "()I", &[])?.i()? as f32)
-                };
-                let cv = [
-                    c("getSafeInsetTop")?,
-                    c("getSafeInsetRight")?,
-                    c("getSafeInsetBottom")?,
-                    c("getSafeInsetLeft")?,
-                ];
-                for i in 0..4 {
-                    v[i] = v[i].max(cv[i]);
+                for (i, m) in [
+                    "getSafeInsetTop",
+                    "getSafeInsetRight",
+                    "getSafeInsetBottom",
+                    "getSafeInsetLeft",
+                ]
+                .iter()
+                .enumerate()
+                {
+                    v[i] = v[i].max(env.call_method(&cut, m, "()I", &[])?.i()? as f32);
                 }
             }
         }
@@ -173,10 +199,6 @@ mod imp {
             }
         }
         Err(format!("{name} not found (run tidemark-data first)"))
-    }
-
-    pub fn leave(el: &winit::event_loop::ActiveEventLoop) {
-        el.exit();
     }
 
     /// Desktop testing can simulate a notch with TIDEMARK_INSETS="top,right,bottom,left" (physical px).
