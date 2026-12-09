@@ -13,3 +13,4 @@ node_modules/
 /android/local.properties
 *.apk
 
+/android/app/src/main/assets/

@@ -73,13 +73,13 @@ pub fn merge_small(nodes: &[Node], shared: &[(u32, u32, f64)], min_area: f64) ->
     let mut ids = vec![u32::MAX; n];
     let mut out = vec![0u32; n];
     let mut next = 0u32;
-    for i in 0..n {
+    for (i, slot) in out.iter_mut().enumerate() {
         let r = find(&mut parent, i);
         if ids[r] == u32::MAX {
             ids[r] = next;
             next += 1;
         }
-        out[i] = ids[r];
+        *slot = ids[r];
     }
     out
 }

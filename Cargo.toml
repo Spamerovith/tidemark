@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/tidemark-core", "crates/tidemark-data"]
+members = ["crates/tidemark-core", "crates/tidemark-data", "crates/tidemark-app"]
 
 [workspace.package]
 version = "0.2.0"
