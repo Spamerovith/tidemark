@@ -1,0 +1,166 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  NE_VERSION: "5.1.1"
+  NDK_VERSION: "27.2.12479018"
+
+jobs:
+  check:
+    name: fmt, clippy, data, tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: host
+
+      - name: rustfmt
+        run: cargo fmt --all --check
+
+      - name: Natural Earth cache
+        uses: actions/cache@v4
+        with:
+          path: data/raw
+          key: natural-earth-${{ env.NE_VERSION }}-v1
+
+      - name: Build world pack
+        run: ./scripts/build-data.sh
+
+      - name: clippy (host)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Mesa lavapipe for off-screen render tests
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q mesa-vulkan-drivers
+
+      - name: tests
+        env:
+          TIDEMARK_REQUIRE_GPU: "1"
+        run: cargo test --workspace
+
+      - name: Screenshots (off-screen)
+        run: cargo run --release -p tidemark-app -- --screenshots screenshots
+        env:
+          TIDEMARK_DATA: ${{ runner.temp }}/tidemark-user
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: world-pack
+          path: assets/world.tmw
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: screenshots/*.png
+          retention-days: 14
+
+  apk:
+    name: Android APK
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: android
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Android NDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;${NDK_VERSION}" "platforms;android-34" "build-tools;34.0.0" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: world-pack
+          path: assets
+
+      - name: clippy (Android)
+        run: cargo ndk -t arm64-v8a --platform 26 clippy -p tidemark-app --lib -- -D warnings
+
+      - name: Signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.TIDEMARK_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/tidemark.jks"
+            echo "TIDEMARK_KEYSTORE=$RUNNER_TEMP/tidemark.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No signing key secret: the APK is signed with a throwaway debug key"
+          fi
+
+      - name: Build APK
+        env:
+          TIDEMARK_KEYSTORE_PASSWORD: ${{ secrets.TIDEMARK_KEYSTORE_PASSWORD }}
+          TIDEMARK_KEY_ALIAS: ${{ secrets.TIDEMARK_KEY_ALIAS }}
+          TIDEMARK_KEY_PASSWORD: ${{ secrets.TIDEMARK_KEY_PASSWORD }}
+          TIDEMARK_VERSION_CODE: ${{ github.run_number }}
+        run: ./scripts/build-apk.sh tidemark.apk
+
+      - name: Verify APK
+        run: |
+          BT="$ANDROID_HOME/build-tools/34.0.0"
+          "$BT/apksigner" verify --print-certs tidemark.apk | head -3
+          "$BT/aapt2" dump badging tidemark.apk | grep -E "package|sdkVersion|native-code"
+          size=$(stat -c %s tidemark.apk)
+          echo "APK size: $size bytes"
+          test "$size" -lt 41943040
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tidemark-apk
+          path: tidemark.apk
+          retention-days: 14
+
+      - name: Publish release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ver="0.2.${{ github.run_number }}"
+          notes="Сборка $ver из ${GITHUB_SHA::7}. Установка: скачайте tidemark.apk на телефон и откройте."
+          git tag -f latest
+          git push -f origin latest
+          if gh release view latest > /dev/null 2>&1; then
+            gh release edit latest --title "Tidemark $ver" --notes "$notes" --latest
+            gh release upload latest tidemark.apk --clobber
+          else
+            gh release create latest tidemark.apk --title "Tidemark $ver" --notes "$notes" --latest
+          fi
