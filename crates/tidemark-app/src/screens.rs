@@ -1019,7 +1019,14 @@ pub fn build_layers(
             .glass(20.0)
             .pad(10.0, 18.0, 10.0, 18.0)
             .style(|s| s.max_size.width = length(v.size[0] - 48.0))
-            .child(El::text(t.text.clone(), 13.0, 700, theme::TEXT).wrap());
+            .child(
+                El::text(t.text.clone(), 13.0, 700, theme::TEXT)
+                    .wrap()
+                    .style(|s| {
+                        s.flex_shrink = 1.0;
+                        s.min_size.width = length(0.0);
+                    }),
+            );
         let root = full(v.size).child(
             El::row()
                 .abs(

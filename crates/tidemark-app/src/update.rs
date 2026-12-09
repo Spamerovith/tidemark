@@ -102,6 +102,14 @@ impl Updater {
         self.rx = Some(rx);
         self.state = State::Checking;
         std::thread::spawn(move || {
+            // APKs of updates that are already installed are no longer needed
+            if let Some(dir) = backend::updates_dir() {
+                if let Ok(rd) = std::fs::read_dir(&dir) {
+                    for e in rd.flatten() {
+                        let _ = std::fs::remove_file(e.path());
+                    }
+                }
+            }
             let msg = match backend::fetch_text(MANIFEST_URL)
                 .as_deref()
                 .and_then(parse_manifest)

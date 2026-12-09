@@ -212,7 +212,9 @@ impl Runner {
             let app = self.app.clone();
             app.poll_events(timeout, |ev| match ev {
                 PollEvent::Main(e) => self.main_event(e),
-                PollEvent::Wake | PollEvent::Timeout => {}
+                // background threads (update check/download) wake us to show results
+                PollEvent::Wake => self.dirty = true,
+                PollEvent::Timeout => {}
                 _ => {}
             });
             if self.quit {
