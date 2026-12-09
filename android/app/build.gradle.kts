@@ -1,4 +1,5 @@
-// Minimal wrapper around the Rust library: NativeActivity, no Java/Kotlin code.
+// Minimal wrapper around the Rust library: NativeActivity plus a small Java
+// helper for self-updates (app.tidemark.Updater / UpdateProvider).
 // The native library (src/main/jniLibs) and the world pack (src/main/assets)
 // are produced by scripts/build-apk before Gradle runs.
 

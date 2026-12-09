@@ -89,6 +89,132 @@ mod imp {
         })
     }
 
+    // ------------------------------------------------------------ self-update (Java helper app.tidemark.Updater)
+
+    fn updater_class<'a>(
+        env: &mut jni::JNIEnv<'a>,
+        activity: &jni::objects::JObject,
+    ) -> Result<jni::objects::JClass<'a>, jni::errors::Error> {
+        // FindClass from a native thread only sees system classes: use the app's class loader.
+        let loader = env
+            .call_method(activity, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?
+            .l()?;
+        let name = env.new_string("app.tidemark.Updater")?;
+        let cls = env
+            .call_method(
+                &loader,
+                "loadClass",
+                "(Ljava/lang/String;)Ljava/lang/Class;",
+                &[jni::objects::JValue::Object(&name)],
+            )?
+            .l()?;
+        Ok(jni::objects::JClass::from(cls))
+    }
+
+    fn jstring_opt(
+        env: &mut jni::JNIEnv,
+        o: jni::objects::JObject,
+    ) -> Result<Option<String>, jni::errors::Error> {
+        if o.is_null() {
+            return Ok(None);
+        }
+        let s = jni::objects::JString::from(o);
+        let out: String = env.get_string(&s)?.into();
+        Ok(Some(out))
+    }
+
+    pub fn update_fetch_text(url: &str) -> Option<String> {
+        with_activity(|env, act| {
+            let cls = updater_class(env, act)?;
+            let u = env.new_string(url)?;
+            let r = env
+                .call_static_method(
+                    &cls,
+                    "fetchText",
+                    "(Ljava/lang/String;)Ljava/lang/String;",
+                    &[jni::objects::JValue::Object(&u)],
+                )?
+                .l()?;
+            jstring_opt(env, r)
+        })
+        .map_err(|e| log::warn!("update fetch: {e}"))
+        .ok()
+        .flatten()
+    }
+
+    pub fn update_download(url: &str, path: &str) -> bool {
+        with_activity(|env, act| {
+            let cls = updater_class(env, act)?;
+            let u = env.new_string(url)?;
+            let p = env.new_string(path)?;
+            env.call_static_method(
+                &cls,
+                "download",
+                "(Ljava/lang/String;Ljava/lang/String;)Z",
+                &[
+                    jni::objects::JValue::Object(&u),
+                    jni::objects::JValue::Object(&p),
+                ],
+            )?
+            .z()
+        })
+        .map_err(|e| log::warn!("update download: {e}"))
+        .unwrap_or(false)
+    }
+
+    pub fn update_progress() -> Option<(u64, i64)> {
+        with_activity(|env, act| {
+            let cls = updater_class(env, act)?;
+            let d = env.call_static_method(&cls, "done", "()J", &[])?.j()?;
+            let t = env.call_static_method(&cls, "total", "()J", &[])?.j()?;
+            Ok((d.max(0) as u64, t))
+        })
+        .ok()
+    }
+
+    pub fn updates_dir() -> Option<String> {
+        with_activity(|env, act| {
+            let cls = updater_class(env, act)?;
+            let r = env
+                .call_static_method(
+                    &cls,
+                    "updatesDir",
+                    "(Landroid/app/Activity;)Ljava/lang/String;",
+                    &[jni::objects::JValue::Object(act)],
+                )?
+                .l()?;
+            jstring_opt(env, r)
+        })
+        .ok()
+        .flatten()
+    }
+
+    pub fn update_install(path: &str) -> i32 {
+        with_activity(|env, act| {
+            let cls = updater_class(env, act)?;
+            let p = env.new_string(path)?;
+            env.call_static_method(
+                &cls,
+                "install",
+                "(Landroid/app/Activity;Ljava/lang/String;)I",
+                &[
+                    jni::objects::JValue::Object(act),
+                    jni::objects::JValue::Object(&p),
+                ],
+            )?
+            .i()
+        })
+        .map_err(|e| log::warn!("update install: {e}"))
+        .unwrap_or(-1)
+    }
+
+    /// Wake the main loop from a background thread.
+    pub fn update_wake() {
+        if let Some(a) = app() {
+            a.create_waker().wake();
+        }
+    }
+
     /// System bar and display cutout insets in physical px: top, right, bottom, left.
     pub fn insets_px() -> [f32; 4] {
         match with_activity(insets_jni) {

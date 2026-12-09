@@ -31,6 +31,7 @@ pub enum Icon {
     Save,
     Home,
     Info,
+    Download,
 }
 
 /// SVG path data for each icon, taken from the design mockups.
@@ -66,6 +67,7 @@ pub fn path_data(icon: Icon) -> &'static [&'static str] {
         Icon::Save => &["M5 4h11l3 3v13H5z", "M8 4v5h7V4", "M8 20v-6h8v6"],
         Icon::Home => &["M4 11l8-7 8 7", "M6 9.5V20h12V9.5"],
         Icon::Info => &["M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0", "M12 11v6", "M12 7.5v.01"],
+        Icon::Download => &["M12 4v11", "M7 10.5l5 5 5-5", "M5 20h14"],
     }
 }
 
@@ -181,6 +183,7 @@ mod tests {
             Icon::Save,
             Icon::Home,
             Icon::Info,
+            Icon::Download,
         ];
         for i in all {
             let m = tessellate(i, 24.0, 1.8);

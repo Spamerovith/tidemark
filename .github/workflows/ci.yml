@@ -154,13 +154,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          ver="0.2.${{ github.run_number }}"
-          notes="Сборка $ver из ${GITHUB_SHA::7}. Установка: скачайте tidemark.apk на телефон и откройте."
+          code="${{ github.run_number }}"
+          ver="0.2.$code"
+          notes="Сборка $ver из ${GITHUB_SHA::7}. Установка: скачайте tidemark.apk на телефон и откройте. Установленное приложение обновляется само."
+          # read by the app's self-updater (APK first, then the manifest that points to it)
+          printf '{"versionCode": %s, "versionName": "%s", "apk": "https://github.com/%s/releases/download/latest/tidemark.apk", "notes": ""}\n' "$code" "$ver" "$GITHUB_REPOSITORY" > version.json
+          cat version.json
           git tag -f latest
           git push -f origin latest
-          if gh release view latest > /dev/null 2>&1; then
-            gh release edit latest --title "Tidemark $ver" --notes "$notes" --latest
-            gh release upload latest tidemark.apk --clobber
-          else
-            gh release create latest tidemark.apk --title "Tidemark $ver" --notes "$notes" --latest
+          if ! gh release view latest > /dev/null 2>&1; then
+            gh release create latest --title "Tidemark $ver" --notes "$notes" --latest
           fi
+          gh release edit latest --title "Tidemark $ver" --notes "$notes" --latest
+          gh release upload latest tidemark.apk --clobber
+          gh release upload latest version.json --clobber

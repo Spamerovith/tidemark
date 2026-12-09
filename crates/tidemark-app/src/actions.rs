@@ -31,6 +31,9 @@ pub enum Action {
     CloseLayers,
     HintNext,
     HintSkip,
+    // self-update
+    UpdateNow,
+    UpdateLater,
     /// Tap on a dimmed backdrop (closes the top overlay).
     Backdrop,
     /// Swallows taps on a panel without doing anything.

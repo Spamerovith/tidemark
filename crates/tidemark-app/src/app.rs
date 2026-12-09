@@ -12,6 +12,7 @@ use crate::map_gfx::MapFrame;
 use crate::render::{FrameDesc, Renderer};
 use crate::screens::{self, Overlay, Screen, Ui, View};
 use crate::strings::{tr, trf};
+use crate::update::{self, Updater};
 
 /// Game logic and UI state, independent of the window/GPU (also used headless).
 pub struct Core {
@@ -31,6 +32,7 @@ pub struct Core {
     pub gpu_dirty: Vec<u32>,
     pub selection_dirty: bool,
     pub exit_requested: bool,
+    pub updater: Updater,
 }
 
 impl Core {
@@ -56,6 +58,11 @@ impl Core {
             gpu_dirty: Vec::new(),
             selection_dirty: true,
             exit_requested: false,
+            updater: {
+                let mut u = Updater::default();
+                u.start_check();
+                u
+            },
         }
     }
 
@@ -294,7 +301,46 @@ impl Core {
                     self.ui.pop();
                 }
             }
+            Action::UpdateNow => match &self.updater.state {
+                update::State::Ready { .. } => self.install_update(),
+                _ => self.updater.start_download(),
+            },
+            Action::UpdateLater => {
+                self.updater.dismissed = true;
+                if self.ui.top() == Some(Overlay::Update) {
+                    self.ui.pop();
+                }
+            }
             Action::Absorb => {}
+        }
+    }
+
+    fn install_update(&mut self) {
+        // make sure nothing is lost even if the installer kills the process
+        self.autosave();
+        match self.updater.install() {
+            0 => {}
+            1 => self.ui.toast(tr("update.permission")),
+            _ => self.ui.toast(tr("update.install_failed")),
+        }
+    }
+
+    fn poll_updates(&mut self) {
+        for m in self.updater.poll() {
+            match m {
+                update::Msg::Available(_) if !self.updater.dismissed => {
+                    // an update card above everything except a running hint
+                    self.ui.overlays.retain(|o| *o != Overlay::Update);
+                    self.ui.push(Overlay::Update);
+                }
+                update::Msg::Downloaded(_) => self.install_update(),
+                update::Msg::Failed(_)
+                    if matches!(self.updater.state, update::State::Failed(_)) =>
+                {
+                    self.ui.toast(tr("update.failed"))
+                }
+                _ => {}
+            }
         }
     }
 
@@ -368,6 +414,9 @@ impl Core {
             if let Some(Overlay::Hints(_)) = self.ui.top() {
                 self.finish_hints();
             }
+            if self.ui.top() == Some(Overlay::Update) {
+                self.updater.dismissed = true;
+            }
             self.ui.pop();
             return true;
         }
@@ -387,7 +436,9 @@ impl Core {
     /// Advance animations. Returns true while something moves.
     pub fn tick(&mut self, dt: f32) -> bool {
         self.time += dt;
-        let mut busy = self.ui.tick(dt);
+        self.poll_updates();
+        let mut busy =
+            self.ui.tick(dt) || self.updater.busy() && self.ui.top() == Some(Overlay::Update);
         if self.ui.screen == Screen::Map {
             busy |= self.camera.tick(dt);
         }
@@ -420,6 +471,7 @@ impl Core {
             world: &self.world,
             session: self.session.as_ref(),
             settings: &self.settings,
+            updater: &self.updater,
             size,
             dpr,
         };

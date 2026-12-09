@@ -28,6 +28,7 @@ pub enum Overlay {
     About,
     Layers,
     Hints(u8),
+    Update,
 }
 
 pub struct Toast {
@@ -74,7 +75,7 @@ impl Ui {
 
     pub fn go(&mut self, s: Screen) {
         self.screen = s;
-        self.overlays.clear();
+        self.overlays.retain(|o| *o == Overlay::Update);
         self.screen_in = Tween::new(0.35);
     }
 
@@ -179,6 +180,7 @@ pub struct View<'a> {
     pub world: &'a World,
     pub session: Option<&'a Session>,
     pub settings: &'a Settings,
+    pub updater: &'a crate::update::Updater,
     /// Logical screen size.
     pub size: [f32; 2],
     pub dpr: f32,
@@ -742,6 +744,102 @@ pub fn build_overlay(ui: &Ui, v: &View, o: Overlay) -> El {
                         .on(Action::CloseLayers),
                 )
                 .child(sh.abs(None, None, Some(b + 112.0 - (1.0 - k) * 16.0), Some(left)));
+        }
+        Overlay::Update => {
+            use crate::update::State;
+            let u = v.updater;
+            let name = u
+                .manifest()
+                .map(|m| m.version_name.clone())
+                .unwrap_or_default();
+            let (sh, left, _) = sheet(v.size, 380.0, k);
+            let mut sh = sh
+                .child(
+                    El::row()
+                        .gap(12.0)
+                        .child(
+                            El::new(Style::default())
+                                .size(42.0, 42.0)
+                                .center()
+                                .solid([0.24, 0.88, 0.77, 0.14], 14.0)
+                                .child(El::icon(Icon::Download, 24.0, 2.0, theme::ACCENT)),
+                        )
+                        .child(
+                            El::text(tr("update.title"), 18.0, 800, theme::TEXT)
+                                .wrap()
+                                .grow(),
+                        ),
+                )
+                .child(El::text(trf("update.body", &[&name]), 14.0, 600, theme::TEXT_DIM).wrap());
+            if let Some(m) = u.manifest() {
+                if !m.notes.is_empty() {
+                    sh = sh.child(El::text(m.notes.clone(), 13.0, 600, theme::TEXT_DIM).wrap());
+                }
+            }
+            if let State::Downloading { done, total, .. } = &u.state {
+                let frac = if *total > 0 {
+                    (*done as f32 / *total as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let pct = if *total > 0 {
+                    format!("{:.0}%", frac * 100.0)
+                } else {
+                    format!("{:.1} МБ", *done as f32 / 1048576.0)
+                };
+                sh = sh
+                    .child(
+                        El::row()
+                            .height(8.0)
+                            .solid([1.0, 1.0, 1.0, 0.12], 4.0)
+                            .style(|s| s.margin.top = length(6.0))
+                            .child(
+                                El::new(Style::default())
+                                    .height(8.0)
+                                    .solid(theme::ACCENT, 4.0)
+                                    .style(|s| s.size.width = percent(frac.max(0.03))),
+                            ),
+                    )
+                    .child(El::text(
+                        trf("update.downloading", &[&pct]),
+                        13.0,
+                        700,
+                        theme::TEXT_DIM,
+                    ));
+            } else {
+                let ready = matches!(u.state, State::Ready { .. });
+                sh = sh.child(
+                    El::row()
+                        .gap(12.0)
+                        .style(|s| s.margin.top = length(6.0))
+                        .child(
+                            secondary_btn(
+                                Icon::Close,
+                                tr("update.later"),
+                                52.0,
+                                Action::UpdateLater,
+                            )
+                            .grow(),
+                        )
+                        .child(
+                            primary_btn(
+                                Icon::Download,
+                                if ready {
+                                    tr("update.install")
+                                } else {
+                                    tr("update.now")
+                                },
+                                52.0,
+                                Action::UpdateNow,
+                            )
+                            .grow(),
+                        ),
+                );
+            }
+            let top = (v.size[1] * 0.5 - 150.0 + (1.0 - k) * 20.0).max(ui.insets[0] + 12.0);
+            root = root
+                .child(backdrop(v.size, k))
+                .child(sh.abs(Some(top), None, None, Some(left)));
         }
         Overlay::Hints(step) => {
             let editor = v.session.map(|s| s.mode == Mode::Editor).unwrap_or(true);

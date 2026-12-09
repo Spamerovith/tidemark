@@ -25,6 +25,7 @@ pub mod screens;
 pub mod shell;
 pub mod strings;
 pub mod ui;
+pub mod update;
 
 #[cfg(target_os = "android")]
 pub mod android;
@@ -104,5 +105,15 @@ pub fn screenshots(dir: &std::path::Path) -> Result<(), String> {
     h.core.ui.push(screens::Overlay::Hints(0));
     h.settle();
     shot(&mut h, "07-hints")?;
+    h.core.ui.overlays.clear();
+    h.core.updater.state = update::State::Available(update::Manifest {
+        version_code: 99,
+        version_name: "0.2.99".into(),
+        apk: "https://example.invalid/tidemark.apk".into(),
+        notes: String::new(),
+    });
+    h.core.ui.push(screens::Overlay::Update);
+    h.settle();
+    shot(&mut h, "08-update")?;
     Ok(())
 }
