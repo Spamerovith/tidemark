@@ -437,7 +437,7 @@ pub fn build_map(ui: &Ui, v: &View) -> El {
                     .child(
                         El::col()
                             .grow()
-                            .child(El::text(prov.name.clone(), 15.0, 800, theme::TEXT))
+                            .child(El::text(prov.name.clone(), 15.0, 800, theme::TEXT).wrap())
                             .child(
                                 El::text(hint, 12.0, 600, theme::TEXT_DIM)
                                     .wrap()
