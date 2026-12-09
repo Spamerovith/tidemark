@@ -757,7 +757,12 @@ pub fn build_overlay(ui: &Ui, v: &View, o: Overlay) -> El {
                 }
             };
             let last = step >= 2;
-            let (left, w) = centered_width(v.size, 16.0, 420.0);
+            // keep clear of the undo/redo column on the right in the editor
+            let (left, w) = if editor {
+                (16.0, (v.size[0] - 16.0 - 16.0 - 44.0 - 12.0).min(420.0))
+            } else {
+                centered_width(v.size, 16.0, 420.0)
+            };
             let dots = El::row().gap(6.0).children((0..3u8).map(|i| {
                 let on = i == step;
                 El::new(Style::default())
@@ -828,7 +833,9 @@ pub fn build_overlay(ui: &Ui, v: &View, o: Overlay) -> El {
                                 ),
                         ),
                 );
-            root = root.child(sh.abs(None, None, Some(b + 112.0 - (1.0 - k) * 16.0), Some(left)));
+            // at the top, under the plate: the province card and the dock stay visible
+            let top = ui.insets[0] + 76.0 - (1.0 - k) * 16.0;
+            root = root.child(sh.abs(Some(top), None, None, Some(left)));
         }
     }
     root
@@ -899,7 +906,10 @@ pub fn build_layers(
             &mut h,
         );
         if i + 1 == n {
-            hits.clear();
+            // hints are not modal: the map HUD under them stays usable
+            if !matches!(o, Overlay::Hints(_)) {
+                hits.clear();
+            }
             hits.extend(h);
         }
     }

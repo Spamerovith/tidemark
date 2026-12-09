@@ -59,7 +59,7 @@ jobs:
         run: cargo test --workspace
 
       - name: Screenshots (off-screen)
-        run: cargo run --release -p tidemark-app -- --screenshots screenshots
+        run: cargo run -p tidemark-app -- --screenshots screenshots
         env:
           TIDEMARK_DATA: ${{ runner.temp }}/tidemark-user
 
