@@ -1,5 +1,14 @@
 //! Tidemark Android client (also runs on desktop for development).
 
+/// Version shown to the player: 0.<stage>.<build>; the build number comes
+/// from CI (TIDEMARK_VERSION_CODE, also the Android versionCode).
+pub fn version() -> String {
+    format!(
+        "0.2.{}",
+        option_env!("TIDEMARK_VERSION_CODE").unwrap_or("dev")
+    )
+}
+
 pub mod actions;
 pub mod anim;
 pub mod app;

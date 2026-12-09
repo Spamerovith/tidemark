@@ -233,7 +233,7 @@ impl Runner {
 pub fn main(app: AndroidApp) {
     platform::set_app(app.clone());
     platform::init_logging();
-    log::info!("Tidemark {} starting", env!("CARGO_PKG_VERSION"));
+    log::info!("Tidemark {} starting", crate::version());
     let shell = SHELL.lock().unwrap().take().unwrap_or_default();
     let r = Runner {
         app,

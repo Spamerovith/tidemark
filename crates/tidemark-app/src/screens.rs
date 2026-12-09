@@ -698,7 +698,7 @@ pub fn build_overlay(ui: &Ui, v: &View, o: Overlay) -> El {
                 sh = sh.child(El::text(format!("• {line}"), 13.0, 600, theme::TEXT).wrap());
             }
             sh = sh.child(El::text(
-                format!("Tidemark {}", env!("CARGO_PKG_VERSION")),
+                format!("Tidemark {}", crate::version()),
                 12.0,
                 600,
                 theme::TEXT_DIM,
