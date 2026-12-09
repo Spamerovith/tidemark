@@ -1,0 +1,942 @@
+//! Screens and overlays of design A "Midnight Atlas": main menu, map HUD,
+//! pause, settings, about, layers, newcomer hints and toasts.
+
+use std::collections::HashMap;
+
+use taffy::prelude::*;
+use tidemark_core::pack::NO_COUNTRY;
+
+use crate::actions::Action;
+use crate::anim::{Spring, Tween};
+use crate::game::{Mode, Session, Settings, Tool, World};
+use crate::strings::{group_digits, provinces_word, tr, trf};
+use crate::ui::icons::{Icon, IconCache};
+use crate::ui::layout::{self, Content, El, Hit, Visual};
+use crate::ui::text::TextSys;
+use crate::ui::{rgb8, theme, Layer, Quad, Rgba};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Screen {
+    Menu,
+    Map,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Overlay {
+    Pause,
+    Settings,
+    About,
+    Layers,
+    Hints(u8),
+}
+
+pub struct Toast {
+    pub text: String,
+    pub age: f32,
+}
+
+pub const TOAST_S: f32 = 2.6;
+
+pub struct Ui {
+    pub screen: Screen,
+    pub overlays: Vec<Overlay>,
+    pub screen_in: Tween,
+    pub overlay_in: Tween,
+    pub card: Spring,
+    pub press: HashMap<Action, Spring>,
+    pub toggles: HashMap<Action, Spring>,
+    pub pressed: Option<Action>,
+    pub hits: Vec<Hit>,
+    pub toast: Option<Toast>,
+    /// Safe-area insets in logical px: top, right, bottom, left.
+    pub insets: [f32; 4],
+    /// "Continue" line for the menu (None = no save).
+    pub continue_line: Option<String>,
+}
+
+impl Ui {
+    pub fn new() -> Ui {
+        Ui {
+            screen: Screen::Menu,
+            overlays: Vec::new(),
+            screen_in: Tween::new(0.35),
+            overlay_in: Tween::done(0.22),
+            card: Spring::new(0.0),
+            press: HashMap::new(),
+            toggles: HashMap::new(),
+            pressed: None,
+            hits: Vec::new(),
+            toast: None,
+            insets: [0.0; 4],
+            continue_line: None,
+        }
+    }
+
+    pub fn go(&mut self, s: Screen) {
+        self.screen = s;
+        self.overlays.clear();
+        self.screen_in = Tween::new(0.35);
+    }
+
+    pub fn push(&mut self, o: Overlay) {
+        self.overlays.retain(|x| *x != o);
+        self.overlays.push(o);
+        self.overlay_in = Tween::new(0.22);
+    }
+
+    pub fn pop(&mut self) -> Option<Overlay> {
+        let o = self.overlays.pop();
+        self.overlay_in = Tween::done(0.22);
+        o
+    }
+
+    pub fn top(&self) -> Option<Overlay> {
+        self.overlays.last().copied()
+    }
+
+    pub fn toast(&mut self, text: impl Into<String>) {
+        self.toast = Some(Toast {
+            text: text.into(),
+            age: 0.0,
+        });
+    }
+
+    pub fn hit_test(&self, p: [f32; 2]) -> Option<&Hit> {
+        // later hits are drawn on top
+        self.hits.iter().rev().find(|h| {
+            p[0] >= h.rect[0]
+                && p[0] <= h.rect[0] + h.rect[2]
+                && p[1] >= h.rect[1]
+                && p[1] <= h.rect[1] + h.rect[3]
+        })
+    }
+
+    pub fn set_pressed(&mut self, a: Option<Action>) {
+        if let Some(p) = self.pressed {
+            self.press
+                .entry(p)
+                .or_insert_with(|| Spring::snappy(1.0))
+                .target = 1.0;
+        }
+        self.pressed = a;
+        if let Some(p) = a {
+            self.press
+                .entry(p)
+                .or_insert_with(|| Spring::snappy(1.0))
+                .target = 0.95;
+        }
+    }
+
+    pub fn set_toggle(&mut self, a: Action, on: bool) {
+        let s = self
+            .toggles
+            .entry(a)
+            .or_insert_with(|| Spring::new(if on { 1.0 } else { 0.0 }));
+        s.target = if on { 1.0 } else { 0.0 };
+    }
+
+    fn toggle_value(&self, a: Action, on: bool) -> f32 {
+        self.toggles
+            .get(&a)
+            .map(|s| s.value)
+            .unwrap_or(if on { 1.0 } else { 0.0 })
+    }
+
+    /// Advance animations; true while anything is still moving.
+    pub fn tick(&mut self, dt: f32) -> bool {
+        let mut busy = self.screen_in.step(dt) | self.overlay_in.step(dt) | self.card.step(dt);
+        for s in self.press.values_mut() {
+            busy |= s.step(dt);
+        }
+        for s in self.toggles.values_mut() {
+            busy |= s.step(dt);
+        }
+        if let Some(t) = &mut self.toast {
+            t.age += dt;
+            busy = true;
+            if t.age > TOAST_S {
+                self.toast = None;
+            }
+        }
+        busy
+    }
+}
+
+impl Default for Ui {
+    fn default() -> Self {
+        Ui::new()
+    }
+}
+
+impl Visual for Ui {
+    fn press_scale(&self, a: Action) -> f32 {
+        self.press.get(&a).map(|s| s.value).unwrap_or(1.0)
+    }
+}
+
+/// Everything the screens need to read.
+pub struct View<'a> {
+    pub world: &'a World,
+    pub session: Option<&'a Session>,
+    pub settings: &'a Settings,
+    /// Logical screen size.
+    pub size: [f32; 2],
+    pub dpr: f32,
+}
+
+fn round_btn(icon: Icon, size: f32, a: Action) -> El {
+    El::new(Style::default())
+        .size(size, size)
+        .center()
+        .glass(size * 0.5)
+        .on(a)
+        .child(El::icon(icon, 22.0, 1.8, theme::TEXT))
+}
+
+fn primary_btn(icon: Icon, label: &str, h: f32, a: Action) -> El {
+    El::row()
+        .height(h)
+        .center()
+        .gap(10.0)
+        .solid(theme::ACCENT, (h / 3.0).round())
+        .shadow(28.0, 8.0, [0.24, 0.88, 0.77, 0.32])
+        .on(a)
+        .child(El::icon(icon, 24.0, 2.2, theme::ACCENT_INK))
+        .child(El::text(
+            label,
+            if h >= 60.0 { 19.0 } else { 16.0 },
+            800,
+            theme::ACCENT_INK,
+        ))
+}
+
+fn secondary_btn(icon: Icon, label: &str, h: f32, a: Action) -> El {
+    El::row()
+        .height(h)
+        .center()
+        .gap(9.0)
+        .solid(theme::BUTTON, (h / 3.0).round())
+        .border(1.0, theme::BUTTON_BORDER)
+        .on(a)
+        .child(El::icon(icon, 20.0, 1.8, theme::TEXT))
+        .child(El::text(label, 15.0, 700, theme::TEXT))
+}
+
+fn full(size: [f32; 2]) -> El {
+    El::new(Style {
+        size: Size {
+            width: length(size[0]),
+            height: length(size[1]),
+        },
+        ..Default::default()
+    })
+}
+
+/// Centred column of at most `max_w` logical px.
+fn centered_width(size: [f32; 2], margin: f32, max_w: f32) -> (f32, f32) {
+    let w = (size[0] - margin * 2.0).min(max_w);
+    ((size[0] - w) * 0.5, w)
+}
+
+pub fn build_menu(ui: &Ui, v: &View) -> El {
+    let [t, _, b, _] = ui.insets;
+    let (left, w) = centered_width(v.size, 16.0, 440.0);
+    let top_row = El::row()
+        .abs(Some(t + 14.0), Some(20.0), None, Some(20.0))
+        .style(|s| s.justify_content = JustifyContent::SPACE_BETWEEN)
+        .child(
+            El::row()
+                .gap(12.0)
+                .child(
+                    El {
+                        content: Content::Logo { size: 40.0 },
+                        ..El::default()
+                    }
+                    .size(40.0, 40.0),
+                )
+                .child(El::text(tr("app.name"), 24.0, 800, theme::TEXT).spacing(-0.017)),
+        )
+        .child(round_btn(Icon::Sliders, 48.0, Action::OpenSettings));
+    let cont = match &ui.continue_line {
+        Some(l) => El::text(trf("menu.continue", &[l]), 12.0, 600, theme::TEXT_DIM)
+            .centered_text()
+            .on(Action::Continue),
+        None => El::text(tr("menu.no_save"), 12.0, 600, theme::TEXT_DIM).centered_text(),
+    };
+    let slide = (1.0 - ui.screen_in.eased()) * 24.0;
+    let panel = El::col()
+        .abs(None, None, Some(b + 30.0 - slide), Some(left))
+        .width(w)
+        .glass(30.0)
+        .pad(14.0, 14.0, 14.0, 14.0)
+        .gap(12.0)
+        .child(primary_btn(Icon::Play, tr("menu.play"), 66.0, Action::Play))
+        .child(
+            El::row()
+                .gap(12.0)
+                .child(secondary_btn(Icon::Edit, tr("menu.editor"), 58.0, Action::Editor).grow())
+                .child(
+                    secondary_btn(Icon::Flag, tr("menu.scenarios"), 58.0, Action::Scenarios).grow(),
+                ),
+        )
+        .child(cont.style(|s| s.padding.top = length(2.0)));
+    full(v.size).child(top_row).child(panel)
+}
+
+fn menu_gradients(layer: &mut Layer, size: [f32; 2], dpr: f32, a: f32) {
+    let (w, h) = (size[0] * dpr, size[1] * dpr);
+    let c = |al: f32| -> Rgba { [10.0 / 255.0, 16.0 / 255.0, 28.0 / 255.0, al * a] };
+    layer
+        .quads
+        .push(Quad::gradient([0.0, 0.0, w, h * 0.26], c(0.72), c(0.0)));
+    layer.quads.push(Quad::gradient(
+        [0.0, h * 0.44, w, h * 0.34],
+        c(0.0),
+        c(0.94),
+    ));
+    layer.quads.push(Quad::solid(
+        [0.0, h * 0.78, w, h * 0.22 + 1.0],
+        0.0,
+        c(0.94),
+    ));
+}
+
+fn map_gradients(layer: &mut Layer, size: [f32; 2], dpr: f32) {
+    let (w, h) = (size[0] * dpr, size[1] * dpr);
+    let c = |al: f32| -> Rgba { [10.0 / 255.0, 16.0 / 255.0, 28.0 / 255.0, al] };
+    layer
+        .quads
+        .push(Quad::gradient([0.0, 0.0, w, h * 0.18], c(0.6), c(0.0)));
+    layer.quads.push(Quad::gradient(
+        [0.0, h * 0.66, w, h * 0.34 + 1.0],
+        c(0.0),
+        c(0.7),
+    ));
+}
+
+fn dock_btn(icon: Icon, label: &str, active: bool, a: Action) -> El {
+    let fg = if active {
+        theme::ACCENT_INK
+    } else {
+        theme::TEXT
+    };
+    let mut e = El::col()
+        .size(66.0, 64.0)
+        .center()
+        .gap(4.0)
+        .on(a)
+        .child(El::icon(icon, 24.0, 2.0, fg))
+        .child(El::text(label, 11.0, 700, fg));
+    if active {
+        e = e.solid(theme::ACCENT, 22.0);
+    }
+    e
+}
+
+pub fn build_map(ui: &Ui, v: &View) -> El {
+    let s = v.session.expect("map screen needs a session");
+    let [t, _, b, _] = ui.insets;
+    // top-left plate: country chip, name, era
+    let (chip, name, sub): (Rgba, String, String) = match s.active {
+        Some(c) => {
+            let n = s.country_provinces.get(c as usize).copied().unwrap_or(0) as usize;
+            (
+                rgb8(s.state.countries[c as usize].color, 1.0),
+                s.country_name(c).to_string(),
+                trf(
+                    "plate.provinces",
+                    &[tr("era.today"), &format!("{n} {}", provinces_word(n))],
+                ),
+            )
+        }
+        None => (
+            [1.0, 1.0, 1.0, 0.10],
+            match s.mode {
+                Mode::Editor => tr("mode.editor").to_string(),
+                Mode::Play => tr("plate.choose").to_string(),
+            },
+            match s.mode {
+                Mode::Editor => tr("plate.editor_sub").to_string(),
+                Mode::Play => tr("plate.choose_sub").to_string(),
+            },
+        ),
+    };
+    let plate = El::row()
+        .height(52.0)
+        .glass(26.0)
+        .pad(0.0, 20.0, 0.0, 8.0)
+        .gap(12.0)
+        .style(|st| st.max_size.width = length(v.size[0] - 16.0 - 16.0 - 52.0 - 12.0))
+        .child(
+            El::new(Style::default())
+                .size(36.0, 36.0)
+                .solid(chip, 18.0)
+                .border(2.0, [1.0, 1.0, 1.0, 0.7]),
+        )
+        .child(
+            El::col()
+                .style(|st| st.flex_shrink = 1.0)
+                .child(El::text(name, 16.0, 800, theme::TEXT))
+                .child(El::text(sub, 11.0, 600, theme::TEXT_DIM)),
+        );
+    let top = El::row()
+        .abs(Some(t + 12.0), Some(16.0), None, Some(16.0))
+        .style(|st| {
+            st.justify_content = JustifyContent::SPACE_BETWEEN;
+            st.align_items = AlignItems::START;
+        })
+        .child(plate)
+        .child(
+            El::col()
+                .gap(12.0)
+                .style(|st| st.align_items = AlignItems::END)
+                .child(round_btn(Icon::Pause, 52.0, Action::Pause))
+                .children(if s.mode == Mode::Editor {
+                    vec![
+                        round_btn(Icon::Undo, 44.0, Action::Undo).disabled(!s.history.can_undo()),
+                        round_btn(Icon::Redo, 44.0, Action::Redo).disabled(!s.history.can_redo()),
+                    ]
+                } else {
+                    vec![]
+                }),
+        );
+
+    let mut root = full(v.size).child(top);
+
+    // province card
+    if let Some(p) = s.selected {
+        let k = ui.card.value.clamp(0.0, 1.2);
+        let prov = &v.world.pack.provinces[p as usize];
+        let owner = s.owner_of(p);
+        let owner_name = if owner == NO_COUNTRY {
+            tr("card.unowned").to_string()
+        } else {
+            s.country_name(owner).to_string()
+        };
+        let area = trf("card.area", &[&group_digits(prov.area_km2.round() as u64)]);
+        let (icon, hint) = match (s.mode, s.tool) {
+            (Mode::Editor, Tool::Paint) => (Icon::Brush, tr("card.hint_paint").to_string()),
+            (Mode::Editor, Tool::Select) => (Icon::Cursor, format!("{owner_name} · {area}")),
+            (Mode::Play, _) => (Icon::Wave, format!("{owner_name} · {area}")),
+        };
+        let mut card = El::col()
+            .glass(22.0)
+            .pad(14.0, 8.0, 14.0, 16.0)
+            .gap(12.0)
+            .on(Action::Absorb)
+            .child(
+                El::row()
+                    .gap(14.0)
+                    .child(
+                        El::new(Style::default())
+                            .size(42.0, 42.0)
+                            .center()
+                            .solid([0.24, 0.88, 0.77, 0.14], 14.0)
+                            .child(El::icon(icon, 24.0, 2.0, theme::ACCENT)),
+                    )
+                    .child(
+                        El::col()
+                            .grow()
+                            .child(El::text(prov.name.clone(), 15.0, 800, theme::TEXT))
+                            .child(
+                                El::text(hint, 12.0, 600, theme::TEXT_DIM)
+                                    .wrap()
+                                    .style(|st| st.margin.top = length(2.0)),
+                            ),
+                    )
+                    .child(
+                        El::new(Style::default())
+                            .size(44.0, 44.0)
+                            .center()
+                            .on(Action::CloseCard)
+                            .child(El::icon(Icon::Close, 20.0, 1.8, theme::TEXT_DIM)),
+                    ),
+            );
+        if owner != NO_COUNTRY && s.active != Some(owner) {
+            let label = match s.mode {
+                Mode::Editor => tr("card.paint_as").to_string(),
+                Mode::Play => trf("card.play_as", &[&owner_name]),
+            };
+            card = card.child(
+                El::row()
+                    .height(44.0)
+                    .center()
+                    .gap(8.0)
+                    .style(|st| st.margin.right = length(8.0))
+                    .solid(theme::ACCENT, 14.0)
+                    .on(Action::MakeActive)
+                    .child(El::icon(
+                        if s.mode == Mode::Editor {
+                            Icon::Brush
+                        } else {
+                            Icon::Flag
+                        },
+                        18.0,
+                        2.0,
+                        theme::ACCENT_INK,
+                    ))
+                    .child(El::text(label, 14.0, 800, theme::ACCENT_INK)),
+            );
+        } else if owner != NO_COUNTRY {
+            card = card.child(
+                El::row()
+                    .gap(8.0)
+                    .child(El::icon(Icon::Check, 16.0, 2.2, theme::ACCENT))
+                    .child(El::text(tr("card.active"), 12.0, 700, theme::ACCENT)),
+            );
+        }
+        let (left, w) = centered_width(v.size, 16.0, 440.0);
+        root = root.child(
+            card.abs(None, None, Some(b + 112.0 - (1.0 - k) * 30.0), Some(left))
+                .width(w)
+                .opacity(k.clamp(0.0, 1.0)),
+        );
+    }
+
+    // dock
+    let tools: [(Icon, &str, bool, Action); 4] = match s.mode {
+        Mode::Editor => [
+            (
+                Icon::Cursor,
+                tr("dock.select"),
+                s.tool == Tool::Select,
+                Action::ToolSelect,
+            ),
+            (
+                Icon::Brush,
+                tr("dock.paint"),
+                s.tool == Tool::Paint,
+                Action::ToolPaint,
+            ),
+            (Icon::Layers, tr("dock.layers"), false, Action::ToolLayers),
+            (Icon::Menu, tr("dock.menu"), false, Action::Pause),
+        ],
+        Mode::Play => [
+            (
+                Icon::Cursor,
+                tr("dock.select"),
+                s.tool == Tool::Select,
+                Action::ToolSelect,
+            ),
+            (Icon::Wave, tr("dock.wave"), false, Action::ToolWave),
+            (Icon::Layers, tr("dock.layers"), false, Action::ToolLayers),
+            (Icon::Menu, tr("dock.menu"), false, Action::Pause),
+        ],
+    };
+    let dock_w = 66.0 * 4.0 + 4.0 * 3.0 + 12.0;
+    let slide = (1.0 - ui.screen_in.eased()) * 30.0;
+    let dock = El::row()
+        .abs(
+            None,
+            None,
+            Some(b + 28.0 - slide),
+            Some((v.size[0] - dock_w) * 0.5),
+        )
+        .glass(34.0)
+        .pad(6.0, 6.0, 6.0, 6.0)
+        .gap(4.0)
+        .children(
+            tools
+                .into_iter()
+                .map(|(i, l, a, act)| dock_btn(i, l, a, act)),
+        );
+    root.child(dock)
+}
+
+fn backdrop(size: [f32; 2], a: f32) -> El {
+    full(size)
+        .abs(Some(0.0), None, None, Some(0.0))
+        .solid([5.0 / 255.0, 8.0 / 255.0, 15.0 / 255.0, 0.55 * a], 0.0)
+        .on(Action::Backdrop)
+}
+
+fn sheet(size: [f32; 2], max_w: f32, k: f32) -> (El, f32, f32) {
+    let (left, w) = centered_width(size, 24.0, max_w);
+    let e = El::col()
+        .glass(28.0)
+        .pad(20.0, 20.0, 20.0, 20.0)
+        .gap(10.0)
+        .on(Action::Absorb)
+        .width(w)
+        .opacity(k);
+    (e, left, w)
+}
+
+fn title(t: &str) -> El {
+    El::text(t, 20.0, 800, theme::TEXT)
+        .centered_text()
+        .style(|s| s.margin.bottom = length(4.0))
+}
+
+fn switch(ui: &Ui, a: Action, on: bool) -> El {
+    let t = ui.toggle_value(a, on);
+    let mix = |x: f32, y: f32| x + (y - x) * t;
+    let bg = [
+        mix(1.0, theme::ACCENT[0]),
+        mix(1.0, theme::ACCENT[1]),
+        mix(1.0, theme::ACCENT[2]),
+        mix(0.14, 1.0),
+    ];
+    El::row()
+        .size(48.0, 28.0)
+        .solid(bg, 14.0)
+        .pad(0.0, 3.0, 0.0, 3.0 + 20.0 * t)
+        .child(
+            El::new(Style::default())
+                .size(22.0, 22.0)
+                .solid([1.0, 1.0, 1.0, 1.0], 11.0)
+                .shadow(6.0, 1.0, [0.0, 0.0, 0.0, 0.3]),
+        )
+}
+
+fn toggle_row(ui: &Ui, label: &str, a: Action, on: bool) -> El {
+    El::row()
+        .height(52.0)
+        .pad(0.0, 14.0, 0.0, 16.0)
+        .solid(theme::BUTTON, 16.0)
+        .style(|s| s.justify_content = JustifyContent::SPACE_BETWEEN)
+        .on(a)
+        .child(El::text(label, 15.0, 700, theme::TEXT).style(|s| s.flex_shrink = 1.0))
+        .child(switch(ui, a, on))
+}
+
+pub fn build_overlay(ui: &Ui, v: &View, o: Overlay) -> El {
+    let k = if ui.top() == Some(o) {
+        ui.overlay_in.eased()
+    } else {
+        1.0
+    };
+    let [_, _, b, _] = ui.insets;
+    let mut root = full(v.size);
+    match o {
+        Overlay::Pause => {
+            let (sh, left, _) = sheet(v.size, 360.0, k);
+            let sh = sh
+                .child(title(tr("pause.title")))
+                .child(primary_btn(
+                    Icon::Play,
+                    tr("pause.resume"),
+                    56.0,
+                    Action::Resume,
+                ))
+                .child(secondary_btn(
+                    Icon::Save,
+                    tr("pause.save"),
+                    52.0,
+                    Action::Save,
+                ))
+                .child(secondary_btn(
+                    Icon::Sliders,
+                    tr("pause.settings"),
+                    52.0,
+                    Action::OpenSettings,
+                ))
+                .child(secondary_btn(
+                    Icon::Home,
+                    tr("pause.exit"),
+                    52.0,
+                    Action::ExitToMenu,
+                ));
+            let top = (v.size[1] * 0.5 - 170.0 + (1.0 - k) * 20.0).max(ui.insets[0] + 12.0);
+            root = root
+                .child(backdrop(v.size, k))
+                .child(sh.abs(Some(top), None, None, Some(left)));
+        }
+        Overlay::Settings => {
+            let s = v.settings;
+            let (sh, left, _) = sheet(v.size, 380.0, k);
+            let sh = sh
+                .child(title(tr("settings.title")))
+                .child(toggle_row(
+                    ui,
+                    tr("settings.labels"),
+                    Action::ToggleLabels,
+                    s.show_labels,
+                ))
+                .child(toggle_row(
+                    ui,
+                    tr("settings.prov_borders"),
+                    Action::ToggleProvinceBorders,
+                    s.show_province_borders,
+                ))
+                .child(toggle_row(
+                    ui,
+                    tr("settings.hints"),
+                    Action::ToggleHints,
+                    !s.hints_seen,
+                ))
+                .child(
+                    El::row()
+                        .height(52.0)
+                        .pad(0.0, 14.0, 0.0, 16.0)
+                        .solid(theme::BUTTON, 16.0)
+                        .style(|s| s.justify_content = JustifyContent::SPACE_BETWEEN)
+                        .on(Action::OpenAbout)
+                        .child(El::text(tr("settings.about"), 15.0, 700, theme::TEXT))
+                        .child(El::icon(Icon::Chevron, 20.0, 1.8, theme::TEXT_DIM)),
+                )
+                .child(
+                    primary_btn(
+                        Icon::Check,
+                        tr("settings.close"),
+                        52.0,
+                        Action::CloseSettings,
+                    )
+                    .style(|s| s.margin.top = length(6.0)),
+                );
+            let top = (v.size[1] * 0.5 - 200.0 + (1.0 - k) * 20.0).max(ui.insets[0] + 12.0);
+            root = root
+                .child(backdrop(v.size, k))
+                .child(sh.abs(Some(top), None, None, Some(left)));
+        }
+        Overlay::About => {
+            let (sh, left, _) = sheet(v.size, 380.0, k);
+            let mut sh = sh
+                .child(title(tr("about.title")))
+                .child(El::text(tr("about.approx"), 13.0, 600, theme::TEXT_DIM).wrap());
+            for line in &v.world.pack.attribution {
+                sh = sh.child(El::text(format!("• {line}"), 13.0, 600, theme::TEXT).wrap());
+            }
+            sh = sh.child(El::text(
+                format!("Tidemark {}", env!("CARGO_PKG_VERSION")),
+                12.0,
+                600,
+                theme::TEXT_DIM,
+            ));
+            sh = sh.child(
+                primary_btn(Icon::Check, tr("settings.close"), 52.0, Action::CloseAbout)
+                    .style(|s| s.margin.top = length(6.0)),
+            );
+            let top = (v.size[1] * 0.5 - 220.0).max(ui.insets[0] + 12.0);
+            root = root
+                .child(backdrop(v.size, k))
+                .child(sh.abs(Some(top), None, None, Some(left)));
+        }
+        Overlay::Layers => {
+            let s = v.settings;
+            let (left, w) = centered_width(v.size, 16.0, 420.0);
+            let sh = El::col()
+                .glass(24.0)
+                .pad(16.0, 16.0, 16.0, 16.0)
+                .gap(10.0)
+                .width(w)
+                .opacity(k)
+                .on(Action::Absorb)
+                .child(El::text(tr("layers.title"), 16.0, 800, theme::TEXT))
+                .child(toggle_row(
+                    ui,
+                    tr("settings.labels"),
+                    Action::ToggleLabels,
+                    s.show_labels,
+                ))
+                .child(toggle_row(
+                    ui,
+                    tr("settings.prov_borders"),
+                    Action::ToggleProvinceBorders,
+                    s.show_province_borders,
+                ));
+            root = root
+                .child(
+                    full(v.size)
+                        .abs(Some(0.0), None, None, Some(0.0))
+                        .on(Action::CloseLayers),
+                )
+                .child(sh.abs(None, None, Some(b + 112.0 - (1.0 - k) * 16.0), Some(left)));
+        }
+        Overlay::Hints(step) => {
+            let editor = v.session.map(|s| s.mode == Mode::Editor).unwrap_or(true);
+            let text = match step {
+                0 => tr("hint.1"),
+                1 => tr("hint.2"),
+                _ => {
+                    if editor {
+                        tr("hint.3_editor")
+                    } else {
+                        tr("hint.3_play")
+                    }
+                }
+            };
+            let last = step >= 2;
+            let (left, w) = centered_width(v.size, 16.0, 420.0);
+            let dots = El::row().gap(6.0).children((0..3u8).map(|i| {
+                let on = i == step;
+                El::new(Style::default())
+                    .size(if on { 18.0 } else { 6.0 }, 6.0)
+                    .solid(
+                        if on {
+                            theme::ACCENT
+                        } else {
+                            [1.0, 1.0, 1.0, 0.25]
+                        },
+                        3.0,
+                    )
+            }));
+            let sh = El::col()
+                .glass(24.0)
+                .pad(18.0, 18.0, 16.0, 18.0)
+                .gap(14.0)
+                .width(w)
+                .opacity(k)
+                .border(1.0, [0.24, 0.88, 0.77, 0.35])
+                .on(Action::Absorb)
+                .child(
+                    El::row()
+                        .gap(12.0)
+                        .style(|s| s.align_items = AlignItems::START)
+                        .child(El::icon(Icon::Info, 22.0, 1.8, theme::ACCENT))
+                        .child(El::text(text, 14.0, 600, theme::TEXT).wrap().grow()),
+                )
+                .child(
+                    El::row()
+                        .style(|s| s.justify_content = JustifyContent::SPACE_BETWEEN)
+                        .child(dots)
+                        .child(
+                            El::row()
+                                .gap(8.0)
+                                .children(if last {
+                                    vec![]
+                                } else {
+                                    vec![El::row()
+                                        .height(40.0)
+                                        .pad(0.0, 12.0, 0.0, 12.0)
+                                        .center()
+                                        .on(Action::HintSkip)
+                                        .child(El::text(
+                                            tr("hint.skip"),
+                                            13.0,
+                                            700,
+                                            theme::TEXT_DIM,
+                                        ))]
+                                })
+                                .child(
+                                    El::row()
+                                        .height(40.0)
+                                        .pad(0.0, 16.0, 0.0, 16.0)
+                                        .center()
+                                        .solid(theme::ACCENT, 14.0)
+                                        .on(Action::HintNext)
+                                        .child(El::text(
+                                            if last {
+                                                tr("hint.done")
+                                            } else {
+                                                tr("hint.next")
+                                            },
+                                            13.0,
+                                            800,
+                                            theme::ACCENT_INK,
+                                        )),
+                                ),
+                        ),
+                );
+            root = root.child(sh.abs(None, None, Some(b + 112.0 - (1.0 - k) * 16.0), Some(left)));
+        }
+    }
+    root
+}
+
+/// Build all UI layers for the frame and collect clickable regions.
+pub fn build_layers(
+    ui: &mut Ui,
+    v: &View,
+    text: &mut TextSys,
+    icons: &mut IconCache,
+) -> Vec<Layer> {
+    let mut layers: Vec<Layer> = (0..crate::ui::LAYERS).map(|_| Layer::default()).collect();
+    let mut hits = Vec::new();
+    let fade = ui.screen_in.eased();
+    match ui.screen {
+        Screen::Menu => {
+            menu_gradients(&mut layers[0], v.size, v.dpr, 1.0);
+            let root = build_menu(ui, v);
+            layout::render(
+                &root,
+                [0.0, 0.0],
+                v.size,
+                v.dpr,
+                fade,
+                text,
+                icons,
+                ui,
+                &mut layers[0],
+                &mut hits,
+            );
+        }
+        Screen::Map => {
+            map_gradients(&mut layers[0], v.size, v.dpr);
+            if v.session.is_some() {
+                let root = build_map(ui, v);
+                layout::render(
+                    &root,
+                    [0.0, 0.0],
+                    v.size,
+                    v.dpr,
+                    fade,
+                    text,
+                    icons,
+                    ui,
+                    &mut layers[0],
+                    &mut hits,
+                );
+            }
+        }
+    }
+    // overlays: only the top one is interactive
+    let n = ui.overlays.len();
+    for (i, o) in ui.overlays.clone().into_iter().enumerate() {
+        let root = build_overlay(ui, v, o);
+        let mut h = Vec::new();
+        let li = (1 + i).min(2);
+        layout::render(
+            &root,
+            [0.0, 0.0],
+            v.size,
+            v.dpr,
+            1.0,
+            text,
+            icons,
+            ui,
+            &mut layers[li],
+            &mut h,
+        );
+        if i + 1 == n {
+            hits.clear();
+            hits.extend(h);
+        }
+    }
+    if let Some(t) = &ui.toast {
+        let a = (t.age / 0.18)
+            .min(1.0)
+            .min(((TOAST_S - t.age) / 0.3).clamp(0.0, 1.0));
+        let pill = El::row()
+            .glass(20.0)
+            .pad(10.0, 18.0, 10.0, 18.0)
+            .style(|s| s.max_size.width = length(v.size[0] - 48.0))
+            .child(El::text(t.text.clone(), 13.0, 700, theme::TEXT).wrap());
+        let root = full(v.size).child(
+            El::row()
+                .abs(
+                    Some(ui.insets[0] + 76.0 - (1.0 - a) * 10.0),
+                    Some(0.0),
+                    None,
+                    Some(0.0),
+                )
+                .style(|s| s.justify_content = JustifyContent::CENTER)
+                .child(pill),
+        );
+        let mut h = Vec::new();
+        layout::render(
+            &root,
+            [0.0, 0.0],
+            v.size,
+            v.dpr,
+            a,
+            text,
+            icons,
+            ui,
+            &mut layers[3],
+            &mut h,
+        );
+    }
+    ui.hits = hits;
+    layers
+}

@@ -1,0 +1,38 @@
+//! Everything a UI element can trigger.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Action {
+    // main menu
+    Play,
+    Editor,
+    Scenarios,
+    Continue,
+    OpenSettings,
+    // map HUD
+    Pause,
+    ToolSelect,
+    ToolPaint,
+    ToolWave,
+    ToolLayers,
+    CloseCard,
+    MakeActive,
+    Undo,
+    Redo,
+    // overlays
+    Resume,
+    Save,
+    ExitToMenu,
+    CloseSettings,
+    ToggleLabels,
+    ToggleProvinceBorders,
+    ToggleHints,
+    OpenAbout,
+    CloseAbout,
+    CloseLayers,
+    HintNext,
+    HintSkip,
+    /// Tap on a dimmed backdrop (closes the top overlay).
+    Backdrop,
+    /// Swallows taps on a panel without doing anything.
+    Absorb,
+}
