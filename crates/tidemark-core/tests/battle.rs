@@ -1,6 +1,6 @@
 //! The reported bug: Ukraine, with a hundred times the army, lost to Moldova.
 
-use tidemark_core::military::Tech;
+use tidemark_core::military::{province_worth, Tech};
 use tidemark_core::pack::WorldPack;
 use tidemark_core::rules::{areas, Difficulty, Goal, PlayState};
 use tidemark_core::split::Stroke;
@@ -217,4 +217,62 @@ fn an_invaded_country_only_gets_weaker() {
         }
     }
     assert!(checked > 0, "Ukraine never lost any land");
+}
+
+#[test]
+fn people_follow_real_numbers() {
+    let pack = world();
+    let state = MapState::from_pack(&pack);
+    let play = PlayState::new(&pack, &state, 0, Difficulty::Normal, Goal::Free, 2026, 1);
+    let people = |tag: &str| play.forces[state.country_by_tag(tag).unwrap() as usize].population;
+    assert!((people("CHN") - 1410.0).abs() < 15.0, "{}", people("CHN"));
+    assert!((people("RUS") - 144.0).abs() < 2.0, "{}", people("RUS"));
+    assert!((people("GHA") - 34.1).abs() < 1.0, "{}", people("GHA"));
+    // most Russians live in the west, not in the huge empty east
+    let rus = state.country_by_tag("RUS").unwrap();
+    let worth = province_worth(&pack);
+    let west: f32 = pack
+        .provinces
+        .iter()
+        .zip(&worth)
+        .filter(|(p, _)| p.country == rus && p.label[0] < 60.0)
+        .map(|(_, w)| w.0)
+        .sum();
+    assert!(west > 144.0 * 0.55, "{west}");
+}
+
+#[test]
+fn conquest_brings_people_and_soldiers() {
+    let mut pack = world();
+    let mut state = MapState::from_pack(&pack);
+    let ukr = state.country_by_tag("UKR").unwrap();
+    let rou = state.country_by_tag("ROU").unwrap();
+    let mut play = PlayState::new(&pack, &state, ukr, Difficulty::Easy, Goal::Free, 2026, 3);
+    play.forces[ukr as usize].troops = 1_200_000.0;
+    play.forces[ukr as usize].drones = 900_000.0;
+    play.forces[rou as usize].troops = 30_000.0;
+    let people = play.forces[ukr as usize].population;
+    play.declare_war(ukr, rou);
+    for _ in 0..400 {
+        play.advance(&mut pack, &mut state, 0.5);
+        if !play.at_war(ukr, rou) {
+            break;
+        }
+    }
+    assert!(!play.at_war(ukr, rou), "Romania should have fallen");
+    let f = &play.forces[ukr as usize];
+    assert!(f.population > people + 10.0, "{people} -> {}", f.population);
+    let at_peace = f.troops;
+    let waiting = f.recruits;
+    for _ in 0..100 {
+        // frightened neighbours may attack: this is about peacetime
+        play.wars.clear();
+        play.advance(&mut pack, &mut state, 0.5);
+    }
+    let f = &play.forces[ukr as usize];
+    assert!(
+        waiting > 0.0 && f.troops > at_peace + 50_000.0,
+        "{at_peace} -> {} ({waiting} waiting)",
+        f.troops
+    );
 }

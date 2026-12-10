@@ -5,11 +5,16 @@
 //! Historical scenarios scale them down to the era. They are game values, not
 //! reference data.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::pack::{WorldPack, NO_COUNTRY};
 use crate::state::MapState;
 pub use crate::tech::{Effect, Tech, TREE};
+
+/// Part of a conquered population that ends up in the army.
+const RECRUITED: f32 = 0.012;
 
 /// `(tag, population M, GDP $bn, troops k, tanks, aircraft, FPV drones,
 /// oil kbarrel/day, electricity TWh/year)`
@@ -238,6 +243,8 @@ pub struct Forces {
     pub balanced: bool,
     /// Troops at the start (used to detect collapse).
     pub initial_troops: f32,
+    /// People of conquered land who are on their way into the army.
+    pub recruits: f32,
 }
 
 /// Weekly flows, for display and simulation.
@@ -567,6 +574,14 @@ impl Forces {
         );
         self.manpower =
             (self.manpower + self.population * 200.0 * weeks).min(self.population * 5e4);
+        // recruits of conquered land arrive over some months
+        if self.recruits >= 1.0 {
+            let arrive = ((self.recruits * 0.06 + 1500.0) * weeks)
+                .min(self.recruits)
+                .min(self.room(Unit::Troops));
+            self.troops += arrive;
+            self.recruits -= arrive;
+        }
         let rate = self.research_rate() * weeks;
         let mut done = Vec::new();
         for p in &mut self.projects {
@@ -603,6 +618,30 @@ impl Forces {
         self.e_tanks *= left;
         self.aircraft *= left;
         self.drones *= left;
+    }
+
+    /// Conquered land: `people` (millions) join the country and some of them
+    /// the army. Land that is `home` comes back whole.
+    pub fn gain_land(&mut self, people: f32, wealth: f32, home: bool) {
+        let (loyal, working) = if home { (1.0, 1.0) } else { (0.7, 0.4) };
+        self.population += people * loyal;
+        self.gdp += wealth * working;
+        self.recruits += people * 1e6 * RECRUITED;
+        self.manpower += people * 1e4;
+    }
+
+    /// The people and the economy of lost land are gone.
+    pub fn lose_people(&mut self, people: f32, wealth: f32) {
+        self.population = (self.population - people).max(0.05);
+        self.gdp = (self.gdp - wealth).max(0.5);
+        self.recruits = (self.recruits - people * 1e6 * RECRUITED).max(0.0);
+    }
+
+    /// In a country that is not invaded, volunteers join as long as less
+    /// than 2% of the people serve.
+    pub fn volunteers(&mut self, weeks: f32) {
+        let room = (self.population * 20_000.0 - self.troops).max(0.0);
+        self.troops += (self.population * 8.0 * weeks).min(room);
     }
 
     /// Strength in a fight against `enemy`.
@@ -685,6 +724,83 @@ fn row(tag: &str) -> Option<&'static Row> {
 }
 
 /// Values for a country without a table entry, guessed from its area.
+/// Real population, millions, of the countries without a full row in [`DATA`].
+#[rustfmt::skip]
+const PEOPLE: &[(&str, f32)] = &[
+    ("AND", 0.08), ("ATG", 0.09), ("BDI", 13.2), ("BEN", 13.7), ("BFA", 23.3),
+    ("BHR", 1.5), ("BHS", 0.41), ("BLZ", 0.41), ("BOL", 12.4), ("BRB", 0.28),
+    ("BRN", 0.45), ("BTN", 0.79), ("BWA", 2.7), ("CAF", 5.7), ("CIV", 28.9),
+    ("CMR", 28.6), ("COG", 6.1), ("COM", 0.85), ("CPV", 0.6), ("CRI", 5.2),
+    ("DJI", 1.1), ("DMA", 0.07), ("DOM", 11.3), ("ECU", 18.2), ("ERI", 3.7),
+    ("FJI", 0.93), ("FSM", 0.12), ("GAB", 2.4), ("GHA", 34.1), ("GIN", 14.2),
+    ("GMB", 2.8), ("GNB", 2.2), ("GNQ", 1.7), ("GRD", 0.13), ("GTM", 17.6),
+    ("GUY", 0.81), ("HND", 10.6), ("HTI", 11.7), ("JAM", 2.8), ("KIR", 0.13),
+    ("KNA", 0.05), ("LBR", 5.4), ("LCA", 0.18), ("LIE", 0.04), ("LSO", 2.3),
+    ("MCO", 0.04), ("MDG", 30.3), ("MDV", 0.52), ("MHL", 0.04), ("MLI", 23.3),
+    ("MLT", 0.55), ("MOZ", 33.9), ("MRT", 4.9), ("MUS", 1.26), ("MWI", 20.9),
+    ("NAM", 2.6), ("NER", 27.2), ("NIC", 7.0), ("NRU", 0.013), ("PAN", 4.5),
+    ("PLW", 0.018), ("PNG", 10.3), ("PRY", 6.9), ("PSX", 5.4), ("RWA", 14.1),
+    ("SAH", 0.6), ("SEN", 17.8), ("SLB", 0.74), ("SLE", 8.8), ("SLV", 6.3),
+    ("SMR", 0.034), ("SOM", 18.1), ("STP", 0.23), ("SUR", 0.62), ("SWZ", 1.2),
+    ("SYC", 0.12), ("TGO", 9.1), ("TLS", 1.36), ("TON", 0.11), ("TTO", 1.5),
+    ("TUV", 0.011), ("URY", 3.4), ("VAT", 0.001), ("VCT", 0.1), ("VUT", 0.33),
+    ("WSM", 0.22), ("ZMB", 20.6), ("ZWE", 16.3),
+];
+
+/// The row of a modern country: the real figures, or an estimate from its
+/// size with the real population.
+fn modern(tag: &str, area_km2: f32) -> Row {
+    if let Some(r) = row(tag) {
+        return *r;
+    }
+    let mut r = estimate(area_km2);
+    if let Some(&(_, people)) = PEOPLE.iter().find(|p| p.0 == tag) {
+        r.1 = people;
+    }
+    r
+}
+
+/// Of a country's people, this share is spread evenly over its regions and
+/// the rest by area. Regions are small where people live close together, so
+/// this puts most of them where they really are.
+const EVENLY: f32 = 0.9;
+
+/// `(population in millions, GDP $bn)` of every province.
+pub fn province_worth(pack: &WorldPack) -> Vec<(f32, f32)> {
+    // pieces cut from a region ("key~n") share what the region had
+    let base = |key: &'_ str| key.split('~').next().unwrap_or(key).to_string();
+    let mut regions: HashMap<String, f32> = HashMap::new();
+    let mut count = vec![0u32; pack.countries.len()];
+    let mut area = vec![0.0f32; pack.countries.len()];
+    for p in &pack.provinces {
+        if p.country == NO_COUNTRY {
+            continue;
+        }
+        let c = p.country as usize;
+        area[c] += p.area_km2;
+        let r = regions.entry(base(&p.key)).or_insert_with(|| {
+            count[c] += 1;
+            0.0
+        });
+        *r += p.area_km2;
+    }
+    pack.provinces
+        .iter()
+        .map(|p| {
+            if p.country == NO_COUNTRY {
+                return (0.0, 0.0);
+            }
+            let c = p.country as usize;
+            let region = regions[&base(&p.key)].max(0.001);
+            let total = area[c].max(1.0);
+            let share = (EVENLY / count[c].max(1) as f32 + (1.0 - EVENLY) * region / total)
+                * (p.area_km2 / region);
+            let r = modern(&pack.countries[c].tag, total);
+            (r.1 * share, r.2 * share)
+        })
+        .collect()
+}
+
 fn estimate(area_km2: f32) -> Row {
     let pop = (area_km2 / 40_000.0).clamp(0.05, 30.0);
     let gdp = pop * 5.0;
@@ -723,21 +839,25 @@ pub fn starting_forces(pack: &WorldPack, state: &MapState, year: u32) -> Vec<For
         }
     }
     let mut acc = vec![[0.0f32; 8]; n];
-    for (p, &owner) in pack.provinces.iter().zip(&state.owners) {
+    let worth = province_worth(pack);
+    for ((p, &owner), &(people, wealth)) in pack.provinces.iter().zip(&state.owners).zip(&worth) {
         if owner == NO_COUNTRY || p.country == NO_COUNTRY {
             continue;
         }
         let m = p.country as usize;
         let total = modern_area[m].max(1.0);
-        let r = row(&pack.countries[m].tag)
-            .copied()
-            .unwrap_or_else(|| estimate(total));
+        let r = modern(&pack.countries[m].tag, total);
         let share = p.area_km2 / total;
         // colonies give an empire only a fraction of their strength
         let colony = state.countries[owner as usize].tag != pack.countries[m].tag && year < 1960;
         let k = share * if colony { 0.25 } else { 1.0 };
-        let v = [r.1, r.2, r.3, r.4, r.5, r.6, r.7, r.8];
-        for (a, x) in acc[owner as usize].iter_mut().zip(v) {
+        // people and money are where the towns are, the rest goes by area
+        let colonial = if colony { 0.25 } else { 1.0 };
+        let v = [r.3, r.4, r.5, r.6, r.7, r.8];
+        let a = &mut acc[owner as usize];
+        a[0] += people * colonial;
+        a[1] += wealth * colonial;
+        for (a, x) in a[2..].iter_mut().zip(v) {
             *a += x * k;
         }
     }

@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::geom::{ring_crossings, P2};
-use crate::military::{starting_forces, Building, Forces, Tech, Unit};
+use crate::military::{province_worth, starting_forces, Building, Forces, Tech, Unit};
 use crate::pack::{WorldPack, NO_COUNTRY, NO_PROVINCE};
 use crate::split::{self, Cover, Cut, Stroke};
 use crate::state::{CountryId, MapState};
@@ -701,6 +701,7 @@ impl PlayState {
         self.ensure_forces(pack, state);
         let weeks = dt * WEEKS_PER_SEC;
         self.weeks += weeks;
+        let owners = state.owners.clone();
 
         let area = areas(pack, state);
         for c in 0..self.forces.len() {
@@ -708,6 +709,9 @@ impl PlayState {
                 continue;
             }
             let at_war = self.fighting(c as CountryId);
+            if self.kept(&area, c as CountryId) >= crate::war::WHOLE {
+                self.forces[c].volunteers(weeks);
+            }
             for tech in self.forces[c].step(weeks, at_war) {
                 tick.events.push(Event::Researched {
                     country: c as CountryId,
@@ -745,8 +749,38 @@ impl PlayState {
             self.ai_clock -= AI_PERIOD;
             self.ai_turn(pack, state, &mut tick);
         }
+        self.move_people(pack, state, &owners);
         self.check_goal(pack, state);
         tick
+    }
+
+    /// People, money and recruits follow the land that changed hands.
+    fn move_people(&mut self, pack: &WorldPack, state: &MapState, before: &[CountryId]) {
+        let moved: Vec<(usize, CountryId, CountryId)> = before
+            .iter()
+            .zip(&state.owners)
+            .enumerate()
+            .filter(|(_, (a, b))| a != b)
+            .map(|(p, (&a, &b))| (p, a, b))
+            .collect();
+        if moved.is_empty() {
+            return;
+        }
+        let worth = province_worth(pack);
+        for (p, from, to) in moved {
+            let (people, wealth) = worth[p];
+            if let Some(f) = self.forces.get_mut(from as usize) {
+                f.lose_people(people, wealth);
+            }
+            let home = pack
+                .countries
+                .get(pack.provinces[p].country as usize)
+                .zip(state.countries.get(to as usize))
+                .is_some_and(|(born, now)| born.tag == now.tag);
+            if let Some(f) = self.forces.get_mut(to as usize) {
+                f.gain_land(people, wealth, home);
+            }
+        }
     }
 
     /// The whole country goes to the winner.
@@ -771,13 +805,12 @@ impl PlayState {
                     tick.changed.push(p as u32);
                 }
             }
-            // occupied land gives only a little: its people do not fight for us
+            // wells and power stations change hands; people and money
+            // follow the provinces (see `move_people`)
             let f = std::mem::take(&mut self.forces[country as usize]);
             let w = &mut self.forces[to as usize];
-            w.gdp += f.gdp * 0.2;
             w.oil += f.oil * 0.4;
             w.power += f.power * 0.2;
-            w.population += f.population * 0.1;
         }
         self.wars.retain(|w| w.a != country && w.b != country);
         self.offensives
@@ -1098,11 +1131,14 @@ mod tests {
         assert_eq!(state.owners[2], 1, "the land is not taken at once");
         assert_eq!(play.offensives.len(), 1);
         assert!(!play.offensives[0].auto);
+        // recruits of the new land may later outnumber the losses
+        let mut lowest = f32::MAX;
         for _ in 0..40 {
             play.advance(&mut pack, &mut state, 0.5);
+            lowest = lowest.min(play.forces[0].troops);
         }
         assert_eq!(state.owners[2], 0);
-        assert!(play.forces[0].troops < 500_000.0, "winning costs lives");
+        assert!(lowest < 500_000.0, "winning costs lives");
     }
 
     #[test]

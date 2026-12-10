@@ -429,6 +429,13 @@ pub fn army_sheet(ui: &Ui, v: &View, k: f32) -> El {
         }
         sh = sh.child(El::text(tr("economy.hint"), 11.0, 600, ABOUT).wrap());
     } else {
+        let people = decimal(f.population);
+        let line = if f.recruits >= 1.0 {
+            trf("army.people_recruits", &[&people, &short(f.recruits)])
+        } else {
+            trf("army.people", &[&people])
+        };
+        sh = sh.child(El::text(line, 12.0, 700, theme::TEXT).wrap());
         // how the army compares with the first enemy
         if let Some(enemy) = play.enemies(play.player).first().copied() {
             let none = Forces::default();
