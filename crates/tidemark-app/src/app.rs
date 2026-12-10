@@ -4,7 +4,7 @@ use tidemark_core::pack::NO_COUNTRY;
 use tidemark_core::state::{Changed, MapState};
 
 use crate::actions::Action;
-use crate::app_play::{Drawing, Wave};
+use crate::app_play::Drawing;
 use crate::camera::Camera;
 use crate::game::{self, Mode, Session, Settings, Tool, World};
 use crate::gpu::Gpu;
@@ -41,7 +41,6 @@ pub struct Core {
     pub rebuild_wait: f32,
     pub warn_wait: f32,
     pub drawing: Option<Drawing>,
-    pub waves: Vec<Wave>,
     /// Country waiting for a new name from the text dialog.
     pub renaming: Option<u16>,
 }
@@ -74,7 +73,6 @@ impl Core {
             rebuild_wait: 0.0,
             warn_wait: 0.0,
             drawing: None,
-            waves: Vec::new(),
             renaming: None,
             updater: {
                 let mut u = Updater::default();
@@ -121,7 +119,6 @@ impl Core {
         self.geometry_dirty = true;
         self.cuts_pending = false;
         self.drawing = None;
-        self.waves.clear();
         self.gpu_dirty_all = true;
         self.selection_dirty = true;
         match camera {
@@ -278,7 +275,6 @@ impl Core {
                 self.selection_dirty = true;
                 self.session = None;
                 self.drawing = None;
-                self.waves.clear();
                 self.world.restore(&[]);
                 self.geometry_dirty = true;
                 self.gpu_dirty_all = true;
@@ -578,7 +574,6 @@ impl Core {
                 Screen::Map => &self.camera,
             },
             drawing: self.drawing.as_ref(),
-            waves: &self.waves,
             size,
             dpr,
         };
@@ -600,6 +595,8 @@ impl Core {
             r.map.marked = self.marked();
             self.gpu_dirty_all = true;
         }
+        let fronts = self.fronts();
+        r.map.set_fronts(&gpu.queue, self.state(), &fronts);
         if self.gpu_dirty_all {
             let st = self.state().clone();
             r.map.refresh_all(&gpu.queue, &st);

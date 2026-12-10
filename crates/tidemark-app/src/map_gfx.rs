@@ -86,6 +86,11 @@ pub struct MapGfx {
     bind1: wgpu::BindGroup,
     color_tex: wgpu::Texture,
     owner_tex: wgpu::Texture,
+    capture_tex: wgpu::Texture,
+    /// Per province: advance direction, front position, attacker colour + 1.
+    captures: Vec<[f32; 4]>,
+    /// Provinces with a front in them.
+    captured: Vec<u32>,
     lods: Vec<LodGpu>,
     selection: Option<(u32, Mesh)>,
     /// Per country: 1 the player, 2 at war with the player.
@@ -106,6 +111,12 @@ pub fn fill_color(owner: u16, state: &MapState) -> [u8; 4] {
     let o = palette::OCEAN;
     let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * FILL_OPACITY).round() as u8;
     [mix(o[0], c[0]), mix(o[1], c[1]), mix(o[2], c[2]), 255]
+}
+
+fn tint(c: &mut [u8; 4], to: [u8; 3], k: f32) {
+    for i in 0..3 {
+        c[i] = (c[i] as f32 + (to[i] as f32 - c[i] as f32) * k).round() as u8;
+    }
 }
 
 /// Expand polylines into a triangle mesh with per-vertex miter vectors.
@@ -248,6 +259,7 @@ impl MapGfx {
         };
         let color_tex = mk_tex("province colours", wgpu::TextureFormat::Rgba8Unorm);
         let owner_tex = mk_tex("province owners", wgpu::TextureFormat::R32Uint);
+        let capture_tex = mk_tex("province fronts", wgpu::TextureFormat::Rgba32Float);
         let view_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("map view"),
             size: std::mem::size_of::<ViewUniform>() as u64,
@@ -297,6 +309,7 @@ impl MapGfx {
                 },
                 tex_entry(1, wgpu::TextureSampleType::Float { filterable: false }),
                 tex_entry(2, wgpu::TextureSampleType::Uint),
+                tex_entry(3, wgpu::TextureSampleType::Float { filterable: false }),
             ],
         });
         let layout1 = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -316,6 +329,7 @@ impl MapGfx {
         });
         let cv = color_tex.create_view(&Default::default());
         let ov = owner_tex.create_view(&Default::default());
+        let fv = capture_tex.create_view(&Default::default());
         let bind0 = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("map 0"),
             layout: &layout0,
@@ -331,6 +345,10 @@ impl MapGfx {
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: wgpu::BindingResource::TextureView(&ov),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&fv),
                 },
             ],
         });
@@ -431,6 +449,9 @@ impl MapGfx {
             bind1,
             color_tex,
             owner_tex,
+            capture_tex,
+            captures: vec![[0.0; 4]; (TEX_W * rows) as usize],
+            captured: Vec::new(),
             lods,
             selection: None,
             sides: Vec::new(),
@@ -439,7 +460,68 @@ impl MapGfx {
             owners: vec![NONE; (TEX_W * rows) as usize],
         };
         g.refresh_all(queue, state);
+        // a new texture holds no fronts
+        g.upload_captures(queue, 0, rows);
         g
+    }
+
+    /// Show how far each front has got. `fronts` holds, per province, the
+    /// direction of the advance, its position along it and the attacker.
+    pub fn set_fronts(
+        &mut self,
+        queue: &wgpu::Queue,
+        state: &MapState,
+        fronts: &[(u32, [f32; 2], f32, u16)],
+    ) {
+        let mut next: Vec<(u32, [f32; 4])> = Vec::with_capacity(fronts.len());
+        for &(p, dir, cut, attacker) in fronts {
+            if (p as usize) < self.captures.len() {
+                let c = self.display_color(attacker, state);
+                let packed = c[0] as u32 * 65536 + c[1] as u32 * 256 + c[2] as u32;
+                next.push((p, [dir[0], dir[1], cut, packed as f32 + 1.0]));
+            }
+        }
+        let mut dirty: Vec<u32> = Vec::new();
+        for &p in &self.captured {
+            if !next.iter().any(|n| n.0 == p) {
+                self.captures[p as usize] = [0.0; 4];
+                dirty.push(p / TEX_W);
+            }
+        }
+        for &(p, v) in &next {
+            if self.captures[p as usize] != v {
+                self.captures[p as usize] = v;
+                dirty.push(p / TEX_W);
+            }
+        }
+        self.captured = next.iter().map(|n| n.0).collect();
+        dirty.sort_unstable();
+        dirty.dedup();
+        for row in dirty {
+            self.upload_captures(queue, row, row + 1);
+        }
+    }
+
+    fn upload_captures(&self, queue: &wgpu::Queue, r0: u32, r1: u32) {
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.capture_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x: 0, y: r0, z: 0 },
+                aspect: Default::default(),
+            },
+            bytemuck::cast_slice(&self.captures[(r0 * TEX_W) as usize..(r1 * TEX_W) as usize]),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(TEX_W * 16),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width: TEX_W,
+                height: r1 - r0,
+                depth_or_array_layers: 1,
+            },
+        );
     }
 
     /// Re-create the meshes after provinces were cut or restored.
@@ -477,19 +559,9 @@ impl MapGfx {
     /// high half of the owner so the shader can draw front lines.
     fn paint(&mut self, p: usize, o: u16, state: &MapState) {
         let side = self.sides.get(o as usize).copied().unwrap_or(0);
-        let mut c = fill_color(o, state);
-        let tint = |c: &mut [u8; 4], to: [u8; 3], k: f32| {
-            for i in 0..3 {
-                c[i] = (c[i] as f32 + (to[i] as f32 - c[i] as f32) * k).round() as u8;
-            }
-        };
-        match side {
-            1 => tint(&mut c, [0x6E, 0x8F, 0x86], 0.45),
-            2 => tint(&mut c, [0xB4, 0x52, 0x48], 0.62),
-            _ => {}
-        }
+        let mut c = self.display_color(o, state);
         if self.marked.binary_search(&(p as u32)).is_ok() {
-            tint(&mut c, [0xF0, 0xC0, 0x70], 0.42);
+            tint(&mut c, [0xF0, 0xC0, 0x70], 0.22);
         }
         self.colors[p] = c;
         self.owners[p] = if o == NO_COUNTRY {
@@ -497,6 +569,17 @@ impl MapGfx {
         } else {
             o as u32 | ((side as u32) << 16)
         };
+    }
+
+    /// A country's land as drawn: its colour, tinted by its side in the war.
+    fn display_color(&self, o: u16, state: &MapState) -> [u8; 4] {
+        let mut c = fill_color(o, state);
+        match self.sides.get(o as usize).copied().unwrap_or(0) {
+            1 => tint(&mut c, [0x6E, 0x8F, 0x86], 0.45),
+            2 => tint(&mut c, [0xB4, 0x52, 0x48], 0.62),
+            _ => {}
+        }
+        c
     }
 
     fn upload_rows(&self, queue: &wgpu::Queue, r0: u32, r1: u32) {

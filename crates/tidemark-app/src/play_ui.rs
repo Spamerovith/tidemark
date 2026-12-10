@@ -8,7 +8,6 @@ use tidemark_core::scenario::SCENARIOS;
 use tidemark_core::state::CountryId;
 
 use crate::actions::Action;
-use crate::app_play::BRUSH_PX;
 use crate::screens::{backdrop, full, primary_btn, secondary_btn, sheet, title, Ui, View};
 use crate::strings::{group_digits, tr, trf};
 use crate::ui::icons::Icon;
@@ -233,6 +232,18 @@ pub fn war_numbers(v: &View) -> Option<El> {
             }
         }
     }
+    for l in &play.landings {
+        if l.attacker != play.player && l.defender != play.player {
+            continue;
+        }
+        let text = trf(
+            "war.landing_label",
+            &[&format!("{:.0}", l.weeks_left.max(0.0).ceil())],
+        );
+        if let Some(n) = map_number(v, l.at, -10.0, text, 14.0, [0.75, 0.92, 1.0, 1.0]) {
+            root = root.child(n);
+        }
+    }
     for p in &play.pockets {
         let involved = p.country == play.player || p.captor == play.player;
         if !involved && v.camera.zoom / v.dpr < 12.0 {
@@ -446,6 +457,23 @@ pub fn army_sheet(ui: &Ui, v: &View, k: f32) -> El {
                 )
                 .wrap(),
             );
+            sh = sh.child(
+                El::text(
+                    trf(
+                        "army.branches",
+                        &[
+                            &short(mine.infantry),
+                            &short(mine.armour),
+                            &short(mine.air),
+                            &short(mine.drones),
+                        ],
+                    ),
+                    11.0,
+                    600,
+                    ABOUT,
+                )
+                .wrap(),
+            );
         }
         for (i, &u) in UNITS.iter().enumerate() {
             let locked = u.requires().filter(|&t| !f.has(t));
@@ -574,32 +602,11 @@ fn walk(points: &[[f32; 2]], step: f32, mut f: impl FnMut([f32; 2], f32)) {
     }
 }
 
-/// The line under the finger and the glowing wave fronts, drawn under the HUD.
+/// The line under the finger, drawn under the HUD.
 pub fn draw_strokes(v: &View, layer: &mut Layer) {
     let d = v.dpr;
     let a = theme::ACCENT;
     let with = |alpha: f32| [a[0], a[1], a[2], alpha];
-    for w in v.waves {
-        let pts: Vec<[f32; 2]> = w.points.iter().map(|&p| v.camera.to_screen(p)).collect();
-        let total: f32 = pts
-            .windows(2)
-            .map(|s| (s[1][0] - s[0][0]).hypot(s[1][1] - s[0][1]))
-            .sum();
-        let r = w.width * v.camera.zoom * 0.5;
-        let head = total * w.t.min(1.0);
-        let fade = ((1.15 - w.t) / 0.15).clamp(0.0, 1.0);
-        let mut front = None;
-        walk(&pts, 6.0 * d, |p, at| {
-            if at <= head {
-                front = Some(p);
-            }
-        });
-        if let Some(p) = front {
-            dot(layer, p, r * 1.25, with(0.16 * fade));
-            dot(layer, p, r * 0.75, with(0.30 * fade));
-            dot(layer, p, r * 0.28, [1.0, 1.0, 1.0, 0.75 * fade]);
-        }
-    }
     let Some(line) = v.drawing else { return };
     // dashed path of the finger, and the closing edge of the area it takes
     walk(&line.points, 9.0 * d, |p, _| {
@@ -609,11 +616,5 @@ pub fn draw_strokes(v: &View, layer: &mut Layer) {
         walk(&[tip, first], 14.0 * d, |p, _| {
             dot(layer, p, 1.8 * d, with(0.5))
         });
-        let brush = v.session.map(|s| s.brush).unwrap_or(1).min(2) as usize;
-        let r = BRUSH_PX[brush] * d * 0.5;
-        let mut ring = Quad::solid([tip[0] - r, tip[1] - r, r * 2.0, r * 2.0], r, with(0.18));
-        ring.params[1] = 2.0 * d;
-        ring.border = with(1.0);
-        layer.quads.push(ring);
     }
 }

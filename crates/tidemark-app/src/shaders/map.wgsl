@@ -26,6 +26,8 @@ struct View {
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var prov_color: texture_2d<f32>;
 @group(0) @binding(2) var prov_owner: texture_2d<u32>;
+// a front moving through a province: direction xy, position z, colour + 1 in w
+@group(0) @binding(3) var prov_front: texture_2d<f32>;
 
 const TEX_W: u32 = 2048u;
 const NONE: u32 = 0xffffffffu;
@@ -44,6 +46,8 @@ fn to_clip(p: vec2<f32>, inst: u32) -> vec4<f32> {
 struct FillOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) color: vec4<f32>,
+    @location(1) @interpolate(flat) front: vec4<f32>,
+    @location(2) map: vec2<f32>,
 };
 
 @vertex
@@ -58,12 +62,32 @@ fn vs_fill(@location(0) p: vec2<f32>, @location(1) prov: u32, @builtin(instance_
         c = mix(c, view.accent.rgb, 0.55 * (1.0 - view.flash_t));
     }
     out.color = vec4<f32>(c, 1.0);
+    out.front = textureLoad(prov_front, texel(prov), 0);
+    out.map = p;
     return out;
 }
 
 @fragment
 fn fs_fill(in: FillOut) -> @location(0) vec4<f32> {
-    return in.color;
+    if (in.front.w < 0.5) {
+        return in.color;
+    }
+    let p = in.map;
+    // an uneven edge, like a real front line
+    let wobble = sin(p.x * 9.0 + p.y * 4.0) * 0.09 + sin(p.y * 15.0 - p.x * 7.0) * 0.055
+        + sin(p.x * 31.0 + p.y * 23.0) * 0.022;
+    let d = dot(p, in.front.xy) + wobble - in.front.z;
+    var c = in.color.rgb;
+    if (d < 0.0) {
+        let n = u32(in.front.w - 0.5);
+        c = vec3<f32>(f32((n >> 16u) & 255u), f32((n >> 8u) & 255u), f32(n & 255u)) / 255.0;
+    }
+    let px = abs(d) / view.upp / view.dpr;
+    let line = 1.0 - smoothstep(0.8, 1.8, px);
+    let glow = (1.0 - smoothstep(0.0, 9.0, px)) * 0.45;
+    c = mix(c, vec3<f32>(1.0, 0.55, 0.35), glow);
+    c = mix(c, vec3<f32>(1.0, 0.95, 0.85), line);
+    return vec4<f32>(c, 1.0);
 }
 
 // ---------------------------------------------------------------- lines

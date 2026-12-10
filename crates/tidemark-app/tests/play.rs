@@ -141,13 +141,31 @@ fn full_game_flow() {
     {
         let s = h.core.session.as_ref().unwrap();
         let play = s.play.as_ref().unwrap();
-        let ours = play.offensives.iter().filter(|o| o.attacker == fra).count();
-        assert_eq!(ours, 1, "a battle has begun");
+        let drawn = play
+            .offensives
+            .iter()
+            .filter(|o| o.attacker == fra && !o.auto)
+            .count();
+        assert_eq!(drawn, 1, "a battle has begun");
         assert!(h.core.world.pack.provinces.len() > before);
     }
-    run(&mut h, 3.0);
+    // give France the upper hand so that its front visibly moves
+    h.core
+        .session
+        .as_mut()
+        .unwrap()
+        .play
+        .as_mut()
+        .unwrap()
+        .forces[fra as usize]
+        .troops = 900_000.0;
+    run(&mut h, 4.0);
+    assert!(
+        !h.core.fronts().is_empty(),
+        "the front is inside a province"
+    );
     shot(&mut h, "17-battle");
-    run(&mut h, 6.0);
+    run(&mut h, 14.0);
     let s = h.core.session.as_ref().unwrap();
     let play = s.play.as_ref().unwrap();
     assert_eq!(s.state.owners.len(), h.core.world.pack.provinces.len());

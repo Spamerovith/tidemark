@@ -8,7 +8,7 @@ use tidemark_core::pack::NO_COUNTRY;
 
 use crate::actions::Action;
 use crate::anim::{Spring, Tween};
-use crate::app_play::{Drawing, Wave};
+use crate::app_play::Drawing;
 use crate::camera::Camera;
 use crate::game::{Mode, Session, Settings, Tool, World};
 use crate::play_ui;
@@ -200,7 +200,6 @@ pub struct View<'a> {
     pub updater: &'a crate::update::Updater,
     pub camera: &'a Camera,
     pub drawing: Option<&'a Drawing>,
-    pub waves: &'a [Wave],
     /// Logical screen size.
     pub size: [f32; 2],
     pub dpr: f32,

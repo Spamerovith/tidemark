@@ -10,6 +10,7 @@ use tidemark_core::scenario;
 use tidemark_core::split::{self, Cut, Stroke};
 use tidemark_core::state::{Changed, CountryState, Edit};
 use tidemark_core::tech::CATEGORIES;
+use tidemark_core::LANDING_WEEKS;
 
 use crate::app::Core;
 use crate::game::{self, Mode, Session, Tool};
@@ -29,15 +30,6 @@ const REBUILD_PERIOD: f32 = 0.8;
 #[derive(Clone, Debug, Default)]
 pub struct Drawing {
     pub points: Vec<[f32; 2]>,
-}
-
-/// The glowing front of an attack, travelling along its stroke (map space).
-#[derive(Clone, Debug)]
-pub struct Wave {
-    pub points: Vec<P2>,
-    pub width: f32,
-    /// 0..1 along the stroke.
-    pub t: f32,
 }
 
 impl Core {
@@ -111,11 +103,6 @@ impl Core {
     pub fn attack(&mut self, stroke: Stroke) {
         let Some(s) = &mut self.session else { return };
         let Some(active) = s.active else { return };
-        let wave = Wave {
-            points: stroke.points.clone(),
-            width: stroke.width,
-            t: 0.0,
-        };
         match s.mode {
             Mode::Play => {
                 let Some(play) = &mut s.play else { return };
@@ -126,6 +113,7 @@ impl Core {
                             AttackError::NotFromOwnLand => tr("wave.from_home").to_string(),
                             AttackError::NoTarget => tr("wave.no_target").to_string(),
                             AttackError::NoArmy => tr("wave.no_army").to_string(),
+                            AttackError::NoRoute => tr("wave.no_route").to_string(),
                             AttackError::NotAtWar(c) => {
                                 trf("wave.not_at_war", &[s.country_name(c)])
                             }
@@ -141,7 +129,11 @@ impl Core {
                     self.gpu_dirty_all = true;
                 }
                 s.dirty = true;
-                self.ui.toast(tr("wave.launched"));
+                self.ui.toast(if plan.landing {
+                    trf("wave.landing", &[&format!("{LANDING_WEEKS:.0}")])
+                } else {
+                    tr("wave.launched").to_string()
+                });
                 if s.speed == 0 {
                     s.speed = 1;
                 }
@@ -191,7 +183,6 @@ impl Core {
                 self.mark(&ch);
             }
         }
-        self.waves.push(wave);
         self.sound(Sound::Attack);
         self.select(None);
     }
@@ -205,11 +196,7 @@ impl Core {
     /// Advance the running game and wave animations. True while they move.
     pub fn tick_game(&mut self, dt: f32) -> bool {
         self.poll_rename();
-        for w in &mut self.waves {
-            w.t += dt / 1.4;
-        }
-        self.waves.retain(|w| w.t < 1.15);
-        let mut busy = !self.waves.is_empty() || self.drawing.is_some() || self.renaming.is_some();
+        let mut busy = self.drawing.is_some() || self.renaming.is_some();
         self.rebuild_wait = (self.rebuild_wait - dt).max(0.0);
         self.warn_wait = (self.warn_wait - dt).max(0.0);
 
@@ -295,6 +282,19 @@ impl Core {
                 {
                     news = Some(trf("war.surrender", &[&short(troops), &name(country)]));
                 }
+                Event::Landed {
+                    attacker,
+                    defender,
+                    success,
+                } if attacker == player || defender == player => {
+                    news = Some(match (attacker == player, success) {
+                        (true, true) => trf("war.landed", &[&name(defender)]),
+                        (true, false) => tr("war.landing_failed").to_string(),
+                        (false, true) => trf("war.enemy_landed", &[&name(attacker)]),
+                        (false, false) => trf("war.enemy_repelled", &[&name(attacker)]),
+                    });
+                    alarm |= attacker != player && success;
+                }
                 Event::OffensiveFailed { attacker, .. } if attacker == player => {
                     news = Some(tr("war.failed").to_string());
                 }
@@ -345,7 +345,32 @@ impl Core {
         v
     }
 
-    /// Provinces being fought over in offensives the player takes part in.
+    /// Every front for the renderer: province, direction, position and who
+    /// is advancing.
+    pub fn fronts(&self) -> Vec<(u32, [f32; 2], f32, u16)> {
+        let Some(play) = self.session.as_ref().and_then(|s| s.play.as_ref()) else {
+            return Vec::new();
+        };
+        play.front
+            .iter()
+            .filter_map(|f| {
+                let b = self.world.pack.provinces.get(f.province as usize)?.bbox;
+                let along = |x: f32, y: f32| x * f.dir[0] + y * f.dir[1];
+                let corners = [
+                    along(b.min[0], b.min[1]),
+                    along(b.max[0], b.min[1]),
+                    along(b.min[0], b.max[1]),
+                    along(b.max[0], b.max[1]),
+                ];
+                let lo = corners.iter().copied().fold(f32::MAX, f32::min);
+                let hi = corners.iter().copied().fold(f32::MIN, f32::max);
+                let cut = lo + (hi - lo) * f.progress.clamp(0.0, 1.0);
+                Some((f.province, f.dir, cut, f.attacker))
+            })
+            .collect()
+    }
+
+    /// Areas of the drawn offensives and landings the player takes part in.
     pub fn marked(&self) -> Vec<u32> {
         let Some(play) = self.session.as_ref().and_then(|s| s.play.as_ref()) else {
             return Vec::new();
@@ -353,8 +378,14 @@ impl Core {
         let mut v: Vec<u32> = play
             .offensives
             .iter()
-            .filter(|o| o.attacker == play.player || o.defender == play.player)
+            .filter(|o| !o.auto && (o.attacker == play.player || o.defender == play.player))
             .flat_map(|o| o.targets.iter().copied())
+            .chain(
+                play.landings
+                    .iter()
+                    .filter(|l| l.attacker == play.player || l.defender == play.player)
+                    .flat_map(|l| l.targets.iter().copied()),
+            )
             .collect();
         v.sort_unstable();
         v
