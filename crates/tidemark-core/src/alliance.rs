@@ -11,6 +11,9 @@ pub struct Alliance {
     pub members: Vec<CountryId>,
 }
 
+/// Share of an ally's strength that reaches the player's front.
+const AID: f32 = 0.25;
+
 type Start = (&'static str, &'static [&'static str]);
 
 const IN_1914: &[Start] = &[
@@ -116,7 +119,44 @@ impl PlayState {
                 members: vec![me, other],
             }),
         }
+        // the new friends join the wars already being fought
+        for enemy in self.enemies(me) {
+            self.join_player(enemy);
+        }
+        for enemy in self.enemies(other) {
+            if !self.allied(me, enemy) && self.open_war(me, enemy) {
+                self.pending.push(Event::AllyJoined {
+                    ally: me,
+                    helping: other,
+                    against: enemy,
+                });
+            }
+        }
         true
+    }
+
+    /// The allies of the player march with them against `enemy`.
+    pub(crate) fn join_player(&mut self, enemy: CountryId) {
+        let me = self.player;
+        for ally in self.allies(me) {
+            if ally != enemy && !self.allied(ally, enemy) && self.open_war(ally, enemy) {
+                self.pending.push(Event::AllyJoined {
+                    ally,
+                    helping: me,
+                    against: enemy,
+                });
+            }
+        }
+    }
+
+    /// Troops, planes and supplies the allies of `c` send to its fight with
+    /// `foe`, as strength. It counts even for allies with no border there.
+    pub(crate) fn aid(&self, c: CountryId, foe: CountryId) -> f32 {
+        self.allies(c)
+            .into_iter()
+            .filter(|&a| self.at_war(a, foe))
+            .map(|a| self.power_against(a, foe) * AID)
+            .sum()
     }
 
     /// Take `c` out of its alliance.

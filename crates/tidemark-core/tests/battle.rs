@@ -535,6 +535,18 @@ fn allies_come_to_help_and_cannot_attack_each_other() {
 }
 
 #[test]
+fn the_players_allies_march_with_them() {
+    let pack = world();
+    let state = MapState::from_pack(&pack);
+    let id = |tag: &str| state.country_by_tag(tag).unwrap();
+    let (pol, blr, rus, usa) = (id("POL"), id("BLR"), id("RUS"), id("USA"));
+    let mut play = PlayState::new(&pack, &state, pol, Difficulty::Normal, Goal::Free, 2026, 3);
+    assert!(play.declare_war(pol, blr));
+    // our side and theirs both come
+    assert!(play.at_war(usa, blr) && play.at_war(usa, rus) && play.at_war(pol, rus));
+}
+
+#[test]
 fn an_ordered_assault_goes_in_against_a_stronger_enemy() {
     let mut pack = world();
     let mut state = MapState::from_pack(&pack);

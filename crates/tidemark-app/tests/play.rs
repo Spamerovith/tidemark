@@ -276,7 +276,31 @@ fn full_game_flow() {
     h.core.session.as_mut().unwrap().selected = Some(prov);
     h.core.ui.card.target = 1.0;
     h.action(Action::NewCountry);
+    h.action(Action::CloseCard);
     shot(&mut h, "20-editor");
+    // tap another country's region: it is taken; tap again: given back
+    h.action(Action::PickCountry);
+    let at = h.core.camera.to_screen(home);
+    let foreign = h.core.world.hit(home).unwrap();
+    h.core.tap_map(h.core.camera.to_screen(target));
+    let mine = h.core.session.as_ref().unwrap().active.unwrap();
+    let before = h.core.session.as_ref().unwrap().owner_of(foreign);
+    assert_ne!(mine, before);
+    h.core.tap_map(at);
+    assert_eq!(h.core.session.as_ref().unwrap().owner_of(foreign), mine);
+    h.core.tick(0.2);
+    shot(&mut h, "20b-sweep");
+    h.core.tap_map(at);
+    assert_eq!(h.core.session.as_ref().unwrap().owner_of(foreign), before);
+    // starting over needs two taps
+    h.action(Action::ResetMap);
+    h.action(Action::ResetMap);
+    let s = h.core.session.as_ref().unwrap();
+    assert!(s.active.is_none() && !s.history.can_undo());
+    h.core.session.as_mut().unwrap().selected = Some(prov);
+    h.core.ui.card.target = 1.0;
+    h.action(Action::NewCountry);
+    h.action(Action::CloseCard);
     h.action(Action::ToolWave);
     let owners = h.core.session.as_ref().unwrap().state.owners.clone();
     h.core

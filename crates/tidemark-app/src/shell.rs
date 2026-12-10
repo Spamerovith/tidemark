@@ -272,7 +272,7 @@ impl Shell {
         let view = frame.texture.create_view(&Default::default());
         core.render(gpu, r, &view, logical, dpr);
         gpu.queue.present(frame);
-        busy || core.camera.is_animating() || core.flash.is_some()
+        busy || core.camera.is_animating() || core.flash.is_some() || !core.sweeps.is_empty()
     }
 
     pub fn touch(&mut self, id: u64, phase: TouchPhase, pos: [f32; 2]) {

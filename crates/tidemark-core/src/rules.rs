@@ -438,6 +438,13 @@ impl PlayState {
             return false;
         }
         self.call_allies(by, on);
+        if by == self.player {
+            for enemy in self.enemies(by) {
+                if enemy == on || self.allied(enemy, on) {
+                    self.join_player(enemy);
+                }
+            }
+        }
         true
     }
 

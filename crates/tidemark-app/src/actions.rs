@@ -57,6 +57,10 @@ pub enum Action {
     CycleColor,
     Annex,
     Rename,
+    /// Editor: forget the chosen country, the next tap picks another.
+    PickCountry,
+    /// Editor: throw away all changes (second tap confirms).
+    ResetMap,
     ExportMap,
     ImportMap,
     ToggleSound,

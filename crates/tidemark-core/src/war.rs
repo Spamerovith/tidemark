@@ -125,7 +125,12 @@ impl PlayState {
         } else {
             1.0
         };
-        self.power_against(c, foe) * self.boost(c, foe) * share
+        let aid = if c == self.player {
+            self.aid(c, foe)
+        } else {
+            0.0
+        };
+        self.power_against(c, foe) * self.boost(c, foe) * share + aid
     }
 
     /// Whether the enemies of `def` are strong enough to push it back at all.

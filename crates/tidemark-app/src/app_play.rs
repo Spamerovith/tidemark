@@ -278,6 +278,9 @@ impl Core {
                     news = Some(trf("ally.against_you", &[&name(ally), &name(helping)]));
                     alarm = true;
                 }
+                Event::AllyJoined { ally, helping, .. } if helping == player => {
+                    news = Some(trf("ally.helps_you", &[&name(ally)]));
+                }
                 Event::AllyJoined { ally, helping, .. } if ally == player => {
                     news = Some(trf("ally.you_joined", &[&name(helping)]));
                     alarm = true;
@@ -399,7 +402,7 @@ impl Core {
             return Vec::new();
         };
         let Some(play) = &s.play else {
-            return Vec::new();
+            return self.sweep_shapes();
         };
         // the leading attacker of every province that is being fought over
         let mut leading: BTreeMap<u32, (u16, f32)> = BTreeMap::new();
@@ -428,6 +431,38 @@ impl Core {
                     province,
                     attacker,
                     radius: reach * progress.clamp(0.0, 1.0),
+                    segments: segments.clone(),
+                })
+            })
+            .collect()
+    }
+
+    /// Editor captures: the old colour draws back to the old owner's border
+    /// while the new one floods in.
+    fn sweep_shapes(&mut self) -> Vec<FrontShape> {
+        let Some(s) = &self.session else {
+            return Vec::new();
+        };
+        let missing: HashMap<u32, u16> = self
+            .sweeps
+            .iter()
+            .filter(|w| (w.0 as usize) < self.world.pack.provinces.len())
+            .filter(|w| !self.front_cache.contains_key(&(w.0, w.1)))
+            .map(|w| (w.0, w.1))
+            .collect();
+        if !missing.is_empty() {
+            let found = border_shapes(&self.world.pack, &s.state, &missing);
+            self.front_cache.extend(found);
+        }
+        self.sweeps
+            .iter()
+            .filter_map(|&(province, old, t)| {
+                let (segments, reach) = self.front_cache.get(&(province, old))?;
+                let left = (1.0 - t.clamp(0.0, 1.0)).powi(2);
+                (!segments.is_empty()).then(|| FrontShape {
+                    province,
+                    attacker: old,
+                    radius: reach * left,
                     segments: segments.clone(),
                 })
             })
@@ -491,10 +526,19 @@ impl Core {
         let name = s.country_name(c).to_string();
         let Some(play) = &mut s.play else { return };
         if play.declare_war(play.player, c) {
+            let helpers = play.allies(play.player);
+            let with_us = helpers.iter().any(|&a| play.at_war(a, c));
             s.dirty = true;
             s.tool = Tool::Wave;
             self.select(None);
-            self.ui.toast(trf("war.declared", &[&name]));
+            self.ui.toast(trf(
+                if with_us {
+                    "war.declared_with_allies"
+                } else {
+                    "war.declared"
+                },
+                &[&name],
+            ));
             self.sound(Sound::Alarm);
         }
     }
@@ -817,6 +861,9 @@ impl Core {
         let ch = s.history.commit(&mut s.state, e);
         s.apply_changed(&self.world, &ch);
         self.mark(&ch);
+        let changed: Vec<(u32, u16)> = all.iter().map(|&p| (p, from)).collect();
+        self.sweep(&changed);
+        self.select(None);
     }
 }
 

@@ -29,6 +29,12 @@ pub struct Core {
     pub camera: Camera,
     pub menu_camera: Camera,
     pub flash: Option<(u32, f32)>,
+    /// Editor: regions changing hands: (province, old owner, 0..1).
+    pub sweeps: Vec<(u32, u16, f32)>,
+    /// Editor: regions taken by tapping, with whom they belonged to.
+    pub taken: std::collections::HashMap<u32, u16>,
+    /// "Start over" was tapped once.
+    pub reset_armed: bool,
     pub pulse: f32,
     pub time: f32,
     /// Province colours/owners on the GPU need a full refresh.
@@ -84,6 +90,9 @@ impl Core {
             renaming: None,
             naming_save: None,
             front_cache: Default::default(),
+            sweeps: Vec::new(),
+            taken: Default::default(),
+            reset_armed: false,
             updater: {
                 let mut u = Updater::default();
                 u.start_check();
@@ -126,6 +135,14 @@ impl Core {
 
     pub(crate) fn open_session(&mut self, s: Session, camera: Option<[f32; 3]>) {
         self.session = Some(s);
+        self.sweeps.clear();
+        self.taken.clear();
+        self.reset_armed = false;
+        if let Some(s) = &mut self.session {
+            if s.mode == Mode::Editor {
+                s.tool = Tool::Paint;
+            }
+        }
         self.geometry_dirty = true;
         self.cuts_pending = false;
         self.drawing = None;
@@ -404,6 +421,15 @@ impl Core {
             Action::ArmyPick(i) => self.ui.army_pick = i,
             Action::Build(i) => self.build(i as usize),
             Action::NewCountry => self.new_country(),
+            Action::PickCountry => {
+                if let Some(s) = &mut self.session {
+                    s.active = None;
+                    s.tool = Tool::Paint;
+                }
+                self.select(None);
+                self.ui.toast(tr("editor.pick"));
+            }
+            Action::ResetMap => self.reset_map(),
             Action::CycleColor => self.cycle_color(),
             Action::Annex => self.annex(),
             Action::Rename => self.rename_selected(),
@@ -502,7 +528,12 @@ impl Core {
                         }
                     }
                 }
-                if started {
+                if started
+                    || self
+                        .session
+                        .as_ref()
+                        .is_some_and(|s| s.mode == Mode::Editor)
+                {
                     self.select(None);
                 }
             }
@@ -660,22 +691,75 @@ impl Core {
         let hit = self.world.hit(p);
         let Some(s) = &mut self.session else { return };
         match (s.tool, hit) {
-            (Tool::Paint, Some(prov)) if s.mode == Mode::Editor => {
-                let Some(active) = s.active else {
-                    self.ui.toast(tr("toast.choose_first"));
-                    self.select(Some(prov));
-                    return;
-                };
-                let e = s.state.edit_set_owner(&[prov], active);
-                let ch = s.history.commit(&mut s.state, e);
-                s.apply_changed(&self.world, &ch);
-                if !ch.provinces.is_empty() {
-                    self.flash = Some((prov, 0.0));
-                }
-                self.mark(&ch);
-                self.select(Some(prov));
-            }
+            (Tool::Paint, Some(prov)) if s.mode == Mode::Editor => self.edit_tap(prov),
             (_, h) => self.select(h),
+        }
+    }
+
+    /// Editor: the first tap chooses a country, the next ones give it
+    /// regions. Tapping a region just taken gives it back.
+    fn edit_tap(&mut self, prov: u32) {
+        let Some(s) = &mut self.session else { return };
+        self.reset_armed = false;
+        let owner = s.owner_of(prov);
+        let Some(active) = s.active else {
+            if owner != NO_COUNTRY {
+                s.active = Some(owner);
+                s.dirty = true;
+                let name = s.country_name(owner).to_string();
+                self.flash = Some((prov, 0.0));
+                self.select(None);
+                self.ui.toast(trf("editor.chosen", &[&name]));
+            }
+            return;
+        };
+        let to = if owner != active {
+            self.taken.insert(prov, owner);
+            active
+        } else if let Some(before) = self.taken.remove(&prov) {
+            before
+        } else {
+            self.flash = Some((prov, 0.0));
+            return;
+        };
+        let e = s.state.edit_set_owner(&[prov], to);
+        let ch = s.history.commit(&mut s.state, e);
+        s.apply_changed(&self.world, &ch);
+        self.sweep(&[(prov, owner)]);
+        self.mark(&ch);
+        self.select(None);
+    }
+
+    /// Animate regions changing hands.
+    pub(crate) fn sweep(&mut self, changed: &[(u32, u16)]) {
+        for &(p, old) in changed.iter().take(64) {
+            self.sweeps.retain(|w| w.0 != p);
+            self.sweeps.push((p, old, 0.0));
+            self.flash = Some((p, 0.0));
+        }
+    }
+
+    /// Editor: back to the untouched map.
+    fn reset_map(&mut self) {
+        if !self.reset_armed {
+            self.reset_armed = true;
+            self.ui.toast(tr("editor.reset_confirm"));
+            return;
+        }
+        let camera = [
+            self.camera.center[0],
+            self.camera.center[1],
+            self.camera.zoom,
+        ];
+        self.drawing = None;
+        self.world.restore(&[]);
+        let s = Session::new(&self.world, Mode::Editor);
+        self.open_session(s, Some(camera));
+        self.select(None);
+        if let Err(e) = self.save() {
+            self.ui.toast(trf("toast.save_failed", &[&e]));
+        } else {
+            self.ui.toast(tr("editor.reset_done"));
         }
     }
 
@@ -716,6 +800,13 @@ impl Core {
         if let Some((p, t)) = self.flash {
             let t = t + dt / 0.55;
             self.flash = if t >= 1.0 { None } else { Some((p, t)) };
+            busy = true;
+        }
+        if !self.sweeps.is_empty() {
+            for w in &mut self.sweeps {
+                w.2 += dt / 0.7;
+            }
+            self.sweeps.retain(|w| w.2 < 1.0);
             busy = true;
         }
         if self.pulse > 0.0 {

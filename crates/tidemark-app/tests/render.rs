@@ -86,20 +86,17 @@ fn menu_and_map_render() {
     h.core.camera.zoom = h.core.camera.viewport[0] / 25.0;
     h.core.camera.pan_px([0.0, 0.0]);
     let centre = [w as f32 * 0.5, hh as f32 * 0.5];
-    h.core.tap_map(centre);
-    h.settle();
     let sel = h
         .core
-        .session
-        .as_ref()
-        .and_then(|s| s.selected)
-        .expect("a province is selected");
+        .world
+        .hit(h.core.camera.to_map(centre))
+        .expect("a province under the finger");
     let fra = h.core.world.pack.country_index("FRA").unwrap();
     assert_eq!(h.core.session.as_ref().unwrap().owner_of(sel), fra);
     let before = h.frame();
     let c0 = px(&before, w, centre[0] as u32, centre[1] as u32);
 
-    // make Germany active and paint the French province: its colour changes
+    // the first tap chooses Germany, the next one takes the French province
     let berlin = tidemark_core::projection::project(13.4, 52.5);
     let bs = h
         .core
@@ -107,7 +104,6 @@ fn menu_and_map_render() {
         .to_screen([berlin[0] as f32, berlin[1] as f32]);
     h.core.tap_map(bs);
     h.settle();
-    h.action(Action::MakeActive);
     h.core.tap_map(centre);
     h.settle();
     let deu = h.core.world.pack.country_index("DEU").unwrap();

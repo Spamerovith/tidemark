@@ -496,6 +496,39 @@ pub fn build_map(ui: &Ui, v: &View) -> El {
         root = root.child(b);
     }
 
+    if s.mode == Mode::Editor && s.selected.is_none() && s.tool == Tool::Paint {
+        let (left, w) = centered_width(v.size, 16.0, 440.0);
+        let mut bar = El::row().gap(8.0);
+        if s.active.is_some() {
+            bar = bar.child(chip_btn(tr("editor.other"), Action::PickCountry));
+        }
+        bar = bar.child(chip_btn(tr("editor.reset"), Action::ResetMap));
+        root = root.child(
+            El::col()
+                .glass(20.0)
+                .pad(10.0, 10.0, 10.0, 10.0)
+                .gap(8.0)
+                .on(Action::Absorb)
+                .child(
+                    El::text(
+                        tr(if s.active.is_some() {
+                            "editor.tap_regions"
+                        } else {
+                            "editor.pick"
+                        }),
+                        12.0,
+                        600,
+                        theme::TEXT_DIM,
+                    )
+                    .centered_text()
+                    .wrap(),
+                )
+                .child(bar)
+                .abs(None, None, Some(b + 112.0), Some(left))
+                .width(w),
+        );
+    }
+
     // province card
     if let Some(p) = s.selected {
         let k = ui.card.value.clamp(0.0, 1.2);
