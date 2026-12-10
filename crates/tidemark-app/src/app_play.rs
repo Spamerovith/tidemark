@@ -270,6 +270,18 @@ impl Core {
                     news = Some(trf("war.declared_on_you", &[&name(by)]));
                     alarm = true;
                 }
+                Event::AllyJoined {
+                    ally,
+                    helping,
+                    against,
+                } if against == player => {
+                    news = Some(trf("ally.against_you", &[&name(ally), &name(helping)]));
+                    alarm = true;
+                }
+                Event::AllyJoined { ally, helping, .. } if ally == player => {
+                    news = Some(trf("ally.you_joined", &[&name(helping)]));
+                    alarm = true;
+                }
                 Event::Capitulated { country, to } if to == player => {
                     news = Some(trf("war.you_won", &[&name(country)]));
                     self.gpu_dirty_all = true;
@@ -502,6 +514,32 @@ impl Core {
         };
         self.select(None);
         self.ui.toast(trf(key, &[&name]));
+    }
+
+    pub fn offer_alliance(&mut self) {
+        let Some(s) = &mut self.session else { return };
+        let Some(c) = s.selected.map(|p| s.owner_of(p)) else {
+            return;
+        };
+        let name = s.country_name(c).to_string();
+        let Some(play) = &mut s.play else { return };
+        let key = if play.offer_alliance(c) {
+            s.dirty = true;
+            "ally.made"
+        } else {
+            "ally.refused"
+        };
+        self.select(None);
+        self.ui.toast(trf(key, &[&name]));
+    }
+
+    pub fn leave_alliance(&mut self) {
+        let Some(s) = &mut self.session else { return };
+        let Some(play) = &mut s.play else { return };
+        play.leave_alliance(play.player);
+        s.dirty = true;
+        self.select(None);
+        self.ui.toast(tr("ally.left"));
     }
 
     pub fn buy(&mut self, index: usize) {

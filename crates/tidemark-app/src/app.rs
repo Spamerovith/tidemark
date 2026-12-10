@@ -376,6 +376,8 @@ impl Core {
             Action::KeepPlaying => self.keep_playing(),
             Action::DeclareWar => self.declare_war(),
             Action::OfferPeace => self.offer_peace(),
+            Action::OfferAlliance => self.offer_alliance(),
+            Action::LeaveAlliance => self.leave_alliance(),
             Action::OpenArmy => self.open_panel(Overlay::Army),
             Action::OpenScience => self.open_panel(Overlay::Science),
             Action::ClosePanel => {

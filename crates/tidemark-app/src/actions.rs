@@ -36,6 +36,8 @@ pub enum Action {
     KeepPlaying,
     DeclareWar,
     OfferPeace,
+    OfferAlliance,
+    LeaveAlliance,
     OpenArmy,
     OpenScience,
     ClosePanel,

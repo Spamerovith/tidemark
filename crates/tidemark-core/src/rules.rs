@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::alliance::Alliance;
 use crate::geom::{ring_crossings, P2};
 use crate::military::{
     province_worth, starting_forces, Building, Effect, Forces, Spoils, Stance, Tech, Unit, Worth,
@@ -159,6 +160,12 @@ pub enum Event {
         intercepted: bool,
     },
     /// A national focus can now be researched.
+    /// `ally` entered the war to defend `helping`.
+    AllyJoined {
+        ally: CountryId,
+        helping: CountryId,
+        against: CountryId,
+    },
     FocusOpened {
         country: CountryId,
     },
@@ -232,6 +239,14 @@ pub struct PlayState {
     /// Countries that were hit by a nuclear strike.
     #[serde(default)]
     pub(crate) nuked: Vec<CountryId>,
+    #[serde(default)]
+    pub alliances: Vec<Alliance>,
+    /// No AI launches a bomb before this week.
+    #[serde(default)]
+    pub(crate) ai_nuke_after: f32,
+    /// News not yet handed to a tick.
+    #[serde(skip)]
+    pub(crate) pending: Vec<Event>,
 }
 
 /// What an attack would involve.
@@ -376,7 +391,11 @@ impl PlayState {
             fought: false,
             sites: Vec::new(),
             nuked: Vec::new(),
+            alliances: Vec::new(),
+            ai_nuke_after: 0.0,
+            pending: Vec::new(),
         };
+        play.form_alliances(state);
         play.arm_nuclear_powers(pack, state);
         play
     }
@@ -413,7 +432,17 @@ impl PlayState {
             .collect()
     }
 
+    /// Allies cannot attack each other; the allies of `on` join in.
     pub fn declare_war(&mut self, by: CountryId, on: CountryId) -> bool {
+        if self.allied(by, on) || !self.open_war(by, on) {
+            return false;
+        }
+        self.call_allies(by, on);
+        true
+    }
+
+    /// A war between exactly these two.
+    pub(crate) fn open_war(&mut self, by: CountryId, on: CountryId) -> bool {
         if by == on || on == NO_COUNTRY || by == NO_COUNTRY || self.at_war(by, on) {
             return false;
         }
@@ -732,6 +761,7 @@ impl PlayState {
             return tick;
         }
         self.ensure_forces(pack, state);
+        tick.events.append(&mut self.pending);
         let weeks = dt * WEEKS_PER_SEC;
         self.weeks += weeks;
         let owners = state.owners.clone();
@@ -874,6 +904,7 @@ impl PlayState {
                 }
             }
         }
+        self.leave_alliance(country);
         self.wars.retain(|w| w.a != country && w.b != country);
         self.offensives
             .retain(|o| o.attacker != country && o.defender != country);
@@ -1052,8 +1083,15 @@ impl PlayState {
         if !self.fighting(c) && self.random() < self.difficulty.aggression() {
             let (_, _, target) = self.pick(&options);
             let protected = target == player && self.weeks < self.difficulty.grace();
+            // its friends count too
+            let friends: f32 = self
+                .allies(target)
+                .iter()
+                .map(|&a| self.power_against(a, c))
+                .sum();
             if !protected
-                && self.power_against(c, target) > self.power_against(target, c) * 1.9
+                && self.power_against(c, target)
+                    > (self.power_against(target, c) + friends * 0.6) * 1.9
                 && self.declare_war(c, target)
             {
                 tick.events.push(Event::WarDeclared { by: c, on: target });

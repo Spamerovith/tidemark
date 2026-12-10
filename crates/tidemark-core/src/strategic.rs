@@ -226,11 +226,11 @@ impl PlayState {
         }
         let share = all.split_off(hit);
         if let Some(f) = self.forces.get_mut(on as usize) {
-            f.population *= 1.0 - share.people * 0.6;
+            f.population *= 1.0 - share.people * 0.4;
             f.gdp *= 1.0 - share.wealth * 0.7;
             f.base_income *= 1.0 - share.wealth * 0.7;
             // the army suffers even when the bomb falls on empty land
-            let dead = (0.05 + share.people * 0.8).min(0.35);
+            let dead = (0.02 + share.people * 0.4).min(0.12);
             for v in [
                 &mut f.troops,
                 &mut f.tanks,
@@ -303,8 +303,8 @@ impl PlayState {
         }
     }
 
-    /// The AI covers its land with air defence, builds silos, and uses the
-    /// bomb when it is being overrun or was bombed first.
+    /// The AI covers its land with air defence. Nuclear powers also build
+    /// silos and, very rarely, use the bomb.
     pub(crate) fn ai_strategic(
         &mut self,
         pack: &WorldPack,
@@ -329,11 +329,28 @@ impl PlayState {
         {
             // an occupied province simply means no new one this time
             let _ = self.build_site(pack, state, c, SiteKind::AirDefence, place);
-        } else if build > 0.95 && money > SILO_PRICE * 2.0 && self.sites_of(c, SiteKind::Silo) < 2 {
+        } else if build > 0.95
+            && money > SILO_PRICE * 2.0
+            && self.sites_of(c, SiteKind::Silo) < 2
+            // only the countries that really have the bomb build more
+            && self.forces[c as usize].nuclear_power
+        {
             let _ = self.build_site(pack, state, c, SiteKind::Silo, place);
         }
-        let desperate = kept < 0.7 || self.nuked.contains(&c);
-        if !desperate || fire > 0.15 || self.loaded_silos(c) == 0 {
+        // the last resort: nearly overrun, or answering a bomb. Even then
+        // rarely, and the world sees at most one such launch in four years
+        let chance = if self.nuked.contains(&c) {
+            0.03
+        } else if kept < 0.4 {
+            0.008
+        } else {
+            0.0
+        };
+        if fire >= chance
+            || self.weeks < self.ai_nuke_after
+            || !self.forces[c as usize].nuclear_power
+            || self.loaded_silos(c) == 0
+        {
             return;
         }
         // aim at the most populous enemy region
@@ -347,7 +364,9 @@ impl PlayState {
                     .total_cmp(&worth[b as usize].people)
             });
         if let Some(t) = target {
-            let _ = self.strike(pack, state, c, t, tick);
+            if self.strike(pack, state, c, t, tick).is_ok() {
+                self.ai_nuke_after = self.weeks + 208.0;
+            }
         }
     }
 }

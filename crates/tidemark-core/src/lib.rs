@@ -9,6 +9,7 @@
 //! * [`geom`], [`projection`] — geometry helpers and the map projection
 //! * [`palette`] — the Midnight Atlas colours shared by data and app
 
+pub mod alliance;
 pub mod geom;
 pub mod index;
 pub mod military;

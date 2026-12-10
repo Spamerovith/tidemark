@@ -520,3 +520,73 @@ fn aircraft_can_be_bought_by_the_thousand() {
     f.buy_many(Unit::Aircraft, u32::MAX);
     assert!(f.money < f.price(Unit::Aircraft) || f.room(Unit::Aircraft) < 1.0);
 }
+
+#[test]
+fn allies_come_to_help_and_cannot_attack_each_other() {
+    let pack = world();
+    let state = MapState::from_pack(&pack);
+    let id = |tag: &str| state.country_by_tag(tag).unwrap();
+    let (rus, est, usa, deu, ukr) = (id("RUS"), id("EST"), id("USA"), id("DEU"), id("UKR"));
+    let mut play = PlayState::new(&pack, &state, ukr, Difficulty::Hard, Goal::Free, 2026, 3);
+    assert!(!play.declare_war(deu, est));
+    assert!(play.declare_war(rus, est));
+    assert!(play.at_war(rus, usa) && play.at_war(rus, deu));
+    assert!(!play.at_war(rus, ukr));
+}
+
+#[test]
+fn an_ordered_assault_goes_in_against_a_stronger_enemy() {
+    let mut pack = world();
+    let mut state = MapState::from_pack(&pack);
+    let pol = state.country_by_tag("POL").unwrap();
+    let blr = state.country_by_tag("BLR").unwrap();
+    let from = pack.countries[pol as usize].label;
+    let to = pack.countries[blr as usize].label;
+    let mut play = PlayState::new(&pack, &state, pol, Difficulty::Hard, Goal::Free, 2026, 3);
+    play.alliances.clear();
+    play.forces[pol as usize].troops = 240_000.0;
+    play.forces[blr as usize].troops = 700_000.0;
+    play.declare_war(pol, blr);
+    let before = areas(&pack, &state)[blr as usize];
+    for _ in 0..40 {
+        if play.offensives.iter().all(|o| o.auto) {
+            let stroke = Stroke::new(&[from, to], 2.5);
+            if let Ok(plan) = play.plan(&pack, &state, pol, stroke, Some(blr)) {
+                play.execute(&mut pack, &mut state, &plan);
+            }
+        }
+        play.advance(&mut pack, &mut state, 0.5);
+    }
+    let gained = before - areas(&pack, &state)[blr as usize];
+    let pushed = play.front.iter().any(|f| f.attacker == pol);
+    assert!(gained > 0.0 || pushed, "the assault never moved");
+    assert!(play.forces[pol as usize].troops < 240_000.0);
+}
+
+/// The reported bug: 60 thousand held off half a million and took land back.
+#[test]
+fn half_a_million_roll_over_sixty_thousand() {
+    let mut pack = world();
+    let mut state = MapState::from_pack(&pack);
+    let pol = state.country_by_tag("POL").unwrap();
+    let blr = state.country_by_tag("BLR").unwrap();
+    let mut play = PlayState::new(&pack, &state, pol, Difficulty::Hard, Goal::Free, 2026, 3);
+    play.alliances.clear();
+    play.forces[pol as usize].troops = 500_000.0;
+    play.forces[blr as usize].troops = 60_000.0;
+    play.declare_war(pol, blr);
+    let (mine, theirs) = (
+        areas(&pack, &state)[pol as usize],
+        areas(&pack, &state)[blr as usize],
+    );
+    for _ in 0..100 {
+        play.advance(&mut pack, &mut state, 0.5);
+    }
+    let now = areas(&pack, &state);
+    assert!(
+        now[blr as usize] < theirs * 0.7,
+        "{theirs} -> {}",
+        now[blr as usize]
+    );
+    assert!(now[pol as usize] >= mine);
+}

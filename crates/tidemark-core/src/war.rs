@@ -23,6 +23,15 @@ const BREAKTHROUGH: f32 = 0.8;
 const ADVANCE: f32 = 700.0;
 /// Soldiers lost per week for every point of enemy strength.
 const LOSSES_PER_POWER: f32 = 2.2;
+/// Outnumbered by more than this, a defence starts to fall apart.
+const THIN_LINE: f32 = 3.5;
+/// Outnumbered by more than this, an army does not counter-attack.
+const NO_COUNTER: f32 = 2.5;
+/// A drawn offensive moves even without the advantage, down to this ratio.
+const ASSAULT_LEAST: f32 = 0.12;
+/// How fast such an assault goes, and how bloody it is.
+const ASSAULT_PACE: f32 = 0.6;
+const ASSAULT_COST: f32 = 3.0;
 /// A drawn offensive that cannot advance is called off after this many weeks.
 const STALL_LIMIT: f32 = 8.0;
 /// Nobody gains ground unless the defender's enemies together are at least
@@ -150,8 +159,20 @@ impl PlayState {
         if f.has(Tech::Unbreakable) {
             dug = dug.max(FORTRESS);
         }
-        let wall = DEFENCE * (1.0 + f.bonus(Effect::Defence)) * dug;
+        let mut wall = DEFENCE * (1.0 + f.bonus(Effect::Defence)) * dug;
+        // a thin line cannot be held everywhere: the more the defender is
+        // outnumbered, the less the ground helps (the focuses are their own)
+        let odds = self.outnumbered(c, foe);
+        if odds > THIN_LINE && !self.last_stand(c, foe) && !f.has(Tech::Unbreakable) {
+            wall = 1.0 + (wall - 1.0) * (THIN_LINE / odds).powi(2);
+        }
         self.committed(c, foe) * wall
+    }
+
+    /// How many soldiers `foe` has for each one of `c`.
+    fn outnumbered(&self, c: CountryId, foe: CountryId) -> f32 {
+        let troops = |c: CountryId| self.forces.get(c as usize).map_or(0.0, |f| f.troops);
+        troops(foe) / troops(c).max(1.0)
     }
 
     /// Is `c` making its last stand against `foe` (the Ukrainian focus)?
@@ -282,6 +303,7 @@ impl PlayState {
         // pairs whose armies touch, and sides that are gaining ground
         let mut contact: HashSet<(CountryId, CountryId)> = HashSet::new();
         let mut advancing: HashSet<(CountryId, CountryId)> = HashSet::new();
+        let mut assaults: HashSet<(CountryId, CountryId)> = HashSet::new();
         let mut pushed: HashSet<(u32, CountryId)> = HashSet::new();
         let mut lost_land: HashMap<CountryId, CountryId> = HashMap::new();
 
@@ -344,10 +366,23 @@ impl PlayState {
             let hopeless = ratio < BREAKTHROUGH || !self.overmatched(att, def);
             // an army told to dig in only moves where an arrow was drawn
             let holding_back = auto && f.stance == Stance::Defend;
-            let speed = if hopeless || holding_back || f.troops < 500.0 {
+            // an ordered assault goes in even against the odds: slowly and
+            // at a heavy price
+            let assault = !auto && hopeless && ratio >= ASSAULT_LEAST;
+            // far fewer soldiers can hold for a while, but not take land back
+            let too_few = auto && def != NO_COUNTRY && self.outnumbered(att, def) > NO_COUNTER;
+            let speed = if holding_back || too_few || f.troops < 500.0 {
+                0.0
+            } else if assault {
+                ADVANCE * ratio.min(0.8) * ASSAULT_PACE * mobility
+            } else if hopeless {
                 0.0
             } else {
-                ADVANCE * (ratio - 0.62).min(1.6) * mobility
+                // an army many times bigger finds the gaps and pours through
+                let flood = (self.outnumbered(def, att) / THIN_LINE)
+                    .sqrt()
+                    .clamp(1.0, 2.0);
+                ADVANCE * (ratio - 0.62).min(1.6) * mobility * flood
             };
             if !reach.is_empty() && def != NO_COUNTRY {
                 contact.insert(pair(att, def));
@@ -369,6 +404,9 @@ impl PlayState {
             }
             self.offensives[i].stalled = 0.0;
             advancing.insert((att, def));
+            if assault {
+                assaults.insert((att, def));
+            }
 
             // The whole line moves at once, from every side where we touch
             // the enemy. Some sectors surge ahead while others lag.
@@ -445,7 +483,7 @@ impl PlayState {
                 && (owner == NO_COUNTRY || wars.iter().any(|w| w.involves(f.attacker, owner)))
         });
 
-        self.casualties(&contact, &advancing, weeks);
+        self.casualties(&contact, &advancing, &assaults, weeks);
         self.mobilise(&areas(pack, state), weeks);
         self.surrenders(pack, state, &lost_land, &graph, tick);
     }
@@ -456,6 +494,7 @@ impl PlayState {
         &mut self,
         contact: &HashSet<(CountryId, CountryId)>,
         advancing: &HashSet<(CountryId, CountryId)>,
+        assaults: &HashSet<(CountryId, CountryId)>,
         weeks: f32,
     ) {
         for n in 0..self.wars.len() {
@@ -467,7 +506,9 @@ impl PlayState {
             let pb = self.committed(b, a);
             // storming a defence costs more than holding it
             let cost = |side: (CountryId, CountryId)| {
-                if advancing.contains(&side) {
+                if assaults.contains(&side) {
+                    ASSAULT_COST
+                } else if advancing.contains(&side) {
                     1.9
                 } else if advancing.contains(&(side.1, side.0)) {
                     0.4

@@ -228,7 +228,7 @@ fn site_marker(v: &View, site: &Site, ours: bool) -> Option<El> {
     let (x, y) = on_map(v, site.at)?;
     // the two kinds of one province stand side by side
     let (icon, dx) = match site.kind {
-        SiteKind::AirDefence => (Icon::Missile, -12.0),
+        SiteKind::AirDefence => (Icon::Shield, -12.0),
         SiteKind::Silo => (Icon::Atom, 12.0),
     };
     let ring = if !ours {

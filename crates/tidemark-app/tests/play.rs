@@ -89,6 +89,9 @@ fn full_game_flow() {
     h.core.session.as_mut().unwrap().selected = Some(german);
     h.core.ui.card.target = 1.0;
     h.settle();
+    // today they are both in NATO: this test is about one war
+    let session = h.core.session.as_mut().unwrap();
+    session.play.as_mut().unwrap().alliances.clear();
     shot(&mut h, "13-declare");
     h.core.action(Action::DeclareWar);
     let play = h.core.session.as_ref().unwrap().play.as_ref().unwrap();

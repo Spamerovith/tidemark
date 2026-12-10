@@ -594,8 +594,24 @@ pub fn build_map(ui: &Ui, v: &View) -> El {
             );
         }
         if let Some(play) = &s.play {
+            if let Some(a) = play.alliance_of(owner) {
+                card = card.child(El::text(
+                    trf("ally.member", &[&a.name]),
+                    12.0,
+                    700,
+                    theme::ACCENT,
+                ));
+            }
             if owner != NO_COUNTRY && owner != play.player {
-                let (label, action, color, ink) = if play.at_war(play.player, owner) {
+                let allied = play.allied(play.player, owner);
+                let (label, action, color, ink) = if allied {
+                    (
+                        tr("ally.leave"),
+                        Action::LeaveAlliance,
+                        theme::BUTTON,
+                        theme::TEXT,
+                    )
+                } else if play.at_war(play.player, owner) {
                     (
                         tr("war.offer_peace"),
                         Action::OfferPeace,
@@ -619,6 +635,17 @@ pub fn build_map(ui: &Ui, v: &View) -> El {
                         .on(action)
                         .child(El::text(label, 14.0, 800, ink)),
                 );
+                if !allied && !play.at_war(play.player, owner) {
+                    card = card.child(
+                        El::row()
+                            .height(44.0)
+                            .center()
+                            .style(|st| st.margin.right = length(8.0))
+                            .solid(theme::BUTTON, 14.0)
+                            .on(Action::OfferAlliance)
+                            .child(El::text(tr("ally.offer"), 14.0, 800, theme::TEXT)),
+                    );
+                }
             }
         }
         if let Some(play) = &s.play {
