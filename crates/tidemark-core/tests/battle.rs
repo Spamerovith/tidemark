@@ -236,7 +236,7 @@ fn people_follow_real_numbers() {
         .iter()
         .zip(&worth)
         .filter(|(p, _)| p.country == rus && p.label[0] < 60.0)
-        .map(|(_, w)| w.0)
+        .map(|(_, w)| w.people)
         .sum();
     assert!(west > 144.0 * 0.55, "{west}");
 }
@@ -275,4 +275,48 @@ fn conquest_brings_people_and_soldiers() {
         "{at_peace} -> {} ({waiting} waiting)",
         f.troops
     );
+}
+
+#[test]
+fn half_the_regions_are_about_half_the_country() {
+    let pack = world();
+    let mut state = MapState::from_pack(&pack);
+    let rus = state.country_by_tag("RUS").unwrap();
+    let ukr = state.country_by_tag("UKR").unwrap();
+    let mut play = PlayState::new(&pack, &state, rus, Difficulty::Normal, Goal::Free, 2026, 5);
+    let was = play.forces[ukr as usize].clone();
+    let winner = play.forces[rus as usize].clone();
+    let before = state.owners.clone();
+    let mine: Vec<usize> = (0..before.len()).filter(|&p| before[p] == ukr).collect();
+    let mut east = mine.clone();
+    east.sort_by(|&a, &b| pack.provinces[b].label[0].total_cmp(&pack.provinces[a].label[0]));
+    for &p in &east[..mine.len() / 2] {
+        state.owners[p] = rus;
+    }
+    play.hand_over(&pack, &state, &before);
+    let now = &play.forces[ukr as usize];
+    let income = |f: &tidemark_core::military::Forces| f.flows(false).income;
+    for (name, a, b) in [
+        ("people", was.population, now.population),
+        ("economy", was.gdp, now.gdp),
+        ("oil", was.oil, now.oil),
+        ("power", was.power, now.power),
+        ("income", income(&was), income(now)),
+        ("troops", was.troops, now.troops),
+        ("tanks", was.tanks, now.tanks),
+    ] {
+        let left = b / a;
+        assert!((0.3..0.7).contains(&left), "{name}: {left} left");
+    }
+    let got = &play.forces[rus as usize];
+    assert!(got.gdp > winner.gdp && got.oil > winner.oil && got.power > winner.power);
+    assert!(income(got) > income(&winner));
+    // taking it all leaves nothing
+    let before = state.owners.clone();
+    for &p in &mine {
+        state.owners[p] = rus;
+    }
+    play.hand_over(&pack, &state, &before);
+    assert_eq!(play.forces[ukr as usize].troops, 0.0);
+    assert_eq!(play.forces[ukr as usize].gdp, 0.0);
 }

@@ -497,7 +497,9 @@ pub fn build_map(ui: &Ui, v: &View) -> El {
             (Mode::Play, _) => (
                 Icon::Flag,
                 match &army {
-                    Some(a) => format!("{owner_name} · {area}\n{a}"),
+                    Some(a) => {
+                        format!("{owner_name} · {area}\n{}\n{a}", region_line(v.world, s, p))
+                    }
                     None => format!("{owner_name} · {area}"),
                 },
             ),
@@ -790,6 +792,40 @@ fn saves_sheet(ui: &Ui, v: &View, k: f32) -> El {
     full(v.size)
         .child(backdrop(v.size, k))
         .child(sh.abs(Some(top), None, None, Some(left)))
+}
+
+/// What the owner would lose with this region, in percent of the country.
+fn region_line(world: &World, s: &Session, province: u32) -> String {
+    let owner = s.owner_of(province);
+    let mut all = tidemark_core::military::Worth::default();
+    for (p, &o) in s.state.owners.iter().enumerate() {
+        if o == owner {
+            if let Some(&w) = world.worth.get(p) {
+                all.add(w);
+            }
+        }
+    }
+    let Some(&w) = world.worth.get(province as usize) else {
+        return String::new();
+    };
+    let part = all.split_off(w);
+    let percent = |x: f32| {
+        let p = x * 100.0;
+        if p > 0.0 && p < 1.0 {
+            "<1".to_string()
+        } else {
+            format!("{p:.0}")
+        }
+    };
+    trf(
+        "card.region",
+        &[
+            &percent(part.people),
+            &percent(part.wealth),
+            &percent(part.oil),
+            &percent(part.power),
+        ],
+    )
 }
 
 fn switch(ui: &Ui, a: Action, on: bool) -> El {

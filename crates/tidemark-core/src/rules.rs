@@ -4,12 +4,15 @@
 //! Everything is deterministic: the only randomness comes from a seeded
 //! generator stored in [`PlayState`].
 
+use std::collections::BTreeMap;
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::geom::{ring_crossings, P2};
-use crate::military::{province_worth, starting_forces, Building, Forces, Tech, Unit};
+use crate::military::{
+    province_worth, starting_forces, Building, Forces, Spoils, Tech, Unit, Worth,
+};
 use crate::pack::{WorldPack, NO_COUNTRY, NO_PROVINCE};
 use crate::split::{self, Cover, Cut, Stroke};
 use crate::state::{CountryId, MapState};
@@ -749,36 +752,69 @@ impl PlayState {
             self.ai_clock -= AI_PERIOD;
             self.ai_turn(pack, state, &mut tick);
         }
-        self.move_people(pack, state, &owners);
+        self.hand_over(pack, state, &owners);
         self.check_goal(pack, state);
         tick
     }
 
-    /// People, money and recruits follow the land that changed hands.
-    fn move_people(&mut self, pack: &WorldPack, state: &MapState, before: &[CountryId]) {
-        let moved: Vec<(usize, CountryId, CountryId)> = before
-            .iter()
-            .zip(&state.owners)
-            .enumerate()
-            .filter(|(_, (a, b))| a != b)
-            .map(|(p, (&a, &b))| (p, a, b))
-            .collect();
-        if moved.is_empty() {
-            return;
-        }
-        let worth = province_worth(pack);
-        for (p, from, to) in moved {
-            let (people, wealth) = worth[p];
-            if let Some(f) = self.forces.get_mut(from as usize) {
-                f.lose_people(people, wealth);
+    /// A country is the sum of its regions: whatever changed hands since
+    /// `before` takes its people, money, resources and part of the army from
+    /// the old owner to the new one.
+    pub fn hand_over(&mut self, pack: &WorldPack, state: &MapState, before: &[CountryId]) {
+        // (old owner, new owner, is it the new owner's own land) -> worth
+        let mut moved: BTreeMap<(CountryId, CountryId, bool), Worth> = BTreeMap::new();
+        let mut worth = Vec::new();
+        for (p, (&from, &to)) in before.iter().zip(&state.owners).enumerate() {
+            if from == to {
+                continue;
+            }
+            if worth.is_empty() {
+                worth = province_worth(pack);
             }
             let home = pack
                 .countries
                 .get(pack.provinces[p].country as usize)
                 .zip(state.countries.get(to as usize))
                 .is_some_and(|(born, now)| born.tag == now.tag);
+            moved.entry((from, to, home)).or_default().add(worth[p]);
+        }
+        if moved.is_empty() {
+            return;
+        }
+        // what each loser had before: what it still holds plus what it lost
+        let mut had: BTreeMap<CountryId, Worth> = BTreeMap::new();
+        for (p, o) in state.owners.iter().enumerate() {
+            if moved.keys().any(|k| k.0 == *o) {
+                had.entry(*o).or_default().add(worth[p]);
+            }
+        }
+        for (&(from, _, _), &w) in &moved {
+            had.entry(from).or_default().add(w);
+        }
+        for (&(from, to, home), &w) in &moved {
+            let part = had.entry(from).or_default().split_off(w);
+            let spoils = match self.forces.get_mut(from as usize) {
+                Some(f) => f.cede(part),
+                // nobody's land brings only what the region itself holds
+                None => Spoils {
+                    people: w.people,
+                    gdp: w.wealth,
+                    ..Spoils::default()
+                },
+            };
             if let Some(f) = self.forces.get_mut(to as usize) {
-                f.gain_land(people, wealth, home);
+                f.seize(&spoils, home);
+            }
+        }
+        // a country without land has nothing left
+        for &(from, _, _) in moved.keys() {
+            if !state.owners.contains(&from) {
+                if let Some(f) = self.forces.get_mut(from as usize) {
+                    *f = Forces {
+                        balanced: true,
+                        ..Forces::default()
+                    };
+                }
             }
         }
     }
@@ -805,12 +841,6 @@ impl PlayState {
                     tick.changed.push(p as u32);
                 }
             }
-            // wells and power stations change hands; people and money
-            // follow the provinces (see `move_people`)
-            let f = std::mem::take(&mut self.forces[country as usize]);
-            let w = &mut self.forces[to as usize];
-            w.oil += f.oil * 0.4;
-            w.power += f.power * 0.2;
         }
         self.wars.retain(|w| w.a != country && w.b != country);
         self.offensives

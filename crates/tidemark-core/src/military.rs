@@ -13,6 +13,10 @@ use crate::pack::{WorldPack, NO_COUNTRY};
 use crate::state::MapState;
 pub use crate::tech::{Effect, Tech, TREE};
 
+/// How well conquered people, factories and wells work for the conqueror.
+const OCCUPIED: f32 = 0.7;
+/// Of every share of land lost, this much of the army is lost with it.
+const ARMY_PER_LAND: f32 = 0.85;
 /// Part of a conquered population that ends up in the army.
 const RECRUITED: f32 = 0.012;
 
@@ -610,31 +614,62 @@ impl Forces {
         self.drones *= 1.0 - (share * 1.3).min(0.5);
     }
 
-    /// Part of the country is gone, and `share` of the army with it.
-    pub fn lose_land(&mut self, share: f32) {
-        let left = 1.0 - share.clamp(0.0, 1.0);
-        self.troops *= left;
-        self.tanks *= left;
-        self.e_tanks *= left;
-        self.aircraft *= left;
-        self.drones *= left;
+    /// Hand over the regions that make up `part` of this country (each field
+    /// is a share, 0..1). Their people, economy and resources leave whole,
+    /// and most of the matching part of the army is lost with them.
+    pub fn cede(&mut self, part: Worth) -> Spoils {
+        let take = |v: &mut f32, share: f32| {
+            let t = *v * share.clamp(0.0, 1.0);
+            *v -= t;
+            t
+        };
+        let spoils = Spoils {
+            people: take(&mut self.population, part.people),
+            gdp: take(&mut self.gdp, part.wealth),
+            income: take(&mut self.base_income, part.wealth),
+            factories: take(&mut self.factories, part.wealth),
+            oil: take(&mut self.oil, part.oil),
+            fuel: take(&mut self.base_fuel, part.oil),
+            refineries: take(&mut self.refineries, part.oil),
+            power: take(&mut self.power, part.power),
+            plants: take(&mut self.plants, part.power),
+        };
+        // the stores lie in the regions too
+        take(&mut self.money, part.wealth);
+        take(&mut self.fuel, part.oil);
+        take(&mut self.energy, part.power);
+        take(&mut self.manpower, part.people);
+        take(&mut self.recruits, part.people);
+        let army = (part.people + part.wealth) * 0.5 * ARMY_PER_LAND;
+        for v in [
+            &mut self.troops,
+            &mut self.tanks,
+            &mut self.e_tanks,
+            &mut self.aircraft,
+            &mut self.drones,
+        ] {
+            take(v, army);
+        }
+        spoils
     }
 
-    /// Conquered land: `people` (millions) join the country and some of them
-    /// the army. Land that is `home` comes back whole.
-    pub fn gain_land(&mut self, people: f32, wealth: f32, home: bool) {
-        let (loyal, working) = if home { (1.0, 1.0) } else { (0.7, 0.4) };
-        self.population += people * loyal;
-        self.gdp += wealth * working;
-        self.recruits += people * 1e6 * RECRUITED;
-        self.manpower += people * 1e4;
-    }
-
-    /// The people and the economy of lost land are gone.
-    pub fn lose_people(&mut self, people: f32, wealth: f32) {
-        self.population = (self.population - people).max(0.05);
-        self.gdp = (self.gdp - wealth).max(0.5);
-        self.recruits = (self.recruits - people * 1e6 * RECRUITED).max(0.0);
+    /// Take over conquered regions. Occupied land works at 70% and some of
+    /// its people join the army; land that is `home` comes back whole.
+    pub fn seize(&mut self, s: &Spoils, home: bool) {
+        let k = if home { 1.0 } else { OCCUPIED };
+        self.population += s.people * k;
+        self.gdp += s.gdp * k;
+        self.base_income += s.income * k;
+        self.oil += s.oil * k;
+        self.base_fuel += s.fuel * k;
+        self.power += s.power * k;
+        // buildings suffer in the fighting
+        let whole = if home { 1.0 } else { 0.5 };
+        self.factories += s.factories * whole;
+        self.refineries += s.refineries * whole;
+        self.plants += s.plants * whole;
+        self.recruits += s.people * 1e6 * RECRUITED;
+        self.manpower += s.people * 1e4;
     }
 
     /// In a country that is not invaded, volunteers join as long as less
@@ -765,8 +800,64 @@ fn modern(tag: &str, area_km2: f32) -> Row {
 /// this puts most of them where they really are.
 const EVENLY: f32 = 0.9;
 
-/// `(population in millions, GDP $bn)` of every province.
-pub fn province_worth(pack: &WorldPack) -> Vec<(f32, f32)> {
+/// What a region holds: its share of its country's people, economy and
+/// resources. A country is the sum of its regions.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Worth {
+    /// Millions.
+    pub people: f32,
+    /// GDP, $bn per year.
+    pub wealth: f32,
+    /// Oil, thousand barrels per day.
+    pub oil: f32,
+    /// Electricity, TWh per year.
+    pub power: f32,
+}
+
+impl Worth {
+    pub fn add(&mut self, w: Worth) {
+        self.people += w.people;
+        self.wealth += w.wealth;
+        self.oil += w.oil;
+        self.power += w.power;
+    }
+
+    /// Take `w` out of `self` and say which share of each it was.
+    pub fn split_off(&mut self, w: Worth) -> Worth {
+        let share = |all: &mut f32, part: f32| {
+            let s = if *all > 0.0 {
+                (part / *all).min(1.0)
+            } else {
+                0.0
+            };
+            *all = (*all - part).max(0.0);
+            s
+        };
+        Worth {
+            people: share(&mut self.people, w.people),
+            wealth: share(&mut self.wealth, w.wealth),
+            oil: share(&mut self.oil, w.oil),
+            power: share(&mut self.power, w.power),
+        }
+    }
+}
+
+/// What actually changes hands when regions do.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Spoils {
+    pub people: f32,
+    pub gdp: f32,
+    pub income: f32,
+    pub factories: f32,
+    pub oil: f32,
+    pub fuel: f32,
+    pub refineries: f32,
+    pub power: f32,
+    pub plants: f32,
+}
+
+/// The worth of every province.
+pub fn province_worth(pack: &WorldPack) -> Vec<Worth> {
     // pieces cut from a region ("key~n") share what the region had
     let base = |key: &'_ str| key.split('~').next().unwrap_or(key).to_string();
     let mut regions: HashMap<String, f32> = HashMap::new();
@@ -788,7 +879,7 @@ pub fn province_worth(pack: &WorldPack) -> Vec<(f32, f32)> {
         .iter()
         .map(|p| {
             if p.country == NO_COUNTRY {
-                return (0.0, 0.0);
+                return Worth::default();
             }
             let c = p.country as usize;
             let region = regions[&base(&p.key)].max(0.001);
@@ -796,7 +887,13 @@ pub fn province_worth(pack: &WorldPack) -> Vec<(f32, f32)> {
             let share = (EVENLY / count[c].max(1) as f32 + (1.0 - EVENLY) * region / total)
                 * (p.area_km2 / region);
             let r = modern(&pack.countries[c].tag, total);
-            (r.1 * share, r.2 * share)
+            Worth {
+                people: r.1 * share,
+                wealth: r.2 * share,
+                // wells lie in the empty lands, power stations near people
+                oil: r.7 * p.area_km2 / total,
+                power: r.8 * share,
+            }
         })
         .collect()
 }
@@ -840,7 +937,7 @@ pub fn starting_forces(pack: &WorldPack, state: &MapState, year: u32) -> Vec<For
     }
     let mut acc = vec![[0.0f32; 8]; n];
     let worth = province_worth(pack);
-    for ((p, &owner), &(people, wealth)) in pack.provinces.iter().zip(&state.owners).zip(&worth) {
+    for ((p, &owner), w) in pack.provinces.iter().zip(&state.owners).zip(&worth) {
         if owner == NO_COUNTRY || p.country == NO_COUNTRY {
             continue;
         }
@@ -851,15 +948,17 @@ pub fn starting_forces(pack: &WorldPack, state: &MapState, year: u32) -> Vec<For
         // colonies give an empire only a fraction of their strength
         let colony = state.countries[owner as usize].tag != pack.countries[m].tag && year < 1960;
         let k = share * if colony { 0.25 } else { 1.0 };
-        // people and money are where the towns are, the rest goes by area
+        // people, money and resources are the region's own; the army is
+        // spread over the country by area
         let colonial = if colony { 0.25 } else { 1.0 };
-        let v = [r.3, r.4, r.5, r.6, r.7, r.8];
         let a = &mut acc[owner as usize];
-        a[0] += people * colonial;
-        a[1] += wealth * colonial;
-        for (a, x) in a[2..].iter_mut().zip(v) {
+        a[0] += w.people * colonial;
+        a[1] += w.wealth * colonial;
+        for (a, x) in a[2..6].iter_mut().zip([r.3, r.4, r.5, r.6]) {
             *a += x * k;
         }
+        a[6] += w.oil * colonial;
+        a[7] += w.power * colonial;
     }
     let e = era(year);
     acc.into_iter()

@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 use tidemark_core::geom::P2;
 use tidemark_core::index::HitIndex;
+use tidemark_core::military::{province_worth, Worth};
 use tidemark_core::pack::{WorldPack, NO_COUNTRY};
 use tidemark_core::rules::{Difficulty, Goal, PlayState};
 use tidemark_core::save::SaveGame;
@@ -18,6 +19,8 @@ pub struct World {
     pub pack: WorldPack,
     pub pack_id: String,
     pub index: HitIndex,
+    /// What each province holds: people, economy, resources.
+    pub worth: Vec<Worth>,
     /// The pack as loaded, before any province was cut.
     pristine: WorldPack,
 }
@@ -35,6 +38,7 @@ impl World {
         );
         Ok(World {
             pristine: pack.clone(),
+            worth: province_worth(&pack),
             pack,
             pack_id,
             index,
@@ -57,6 +61,7 @@ impl World {
     /// Rebuild the tap index after the geometry changed.
     pub fn reindex(&mut self) {
         self.index = HitIndex::build(&self.pack);
+        self.worth = province_worth(&self.pack);
     }
 
     pub fn hit(&self, p: P2) -> Option<u32> {

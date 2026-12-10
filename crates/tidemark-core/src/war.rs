@@ -28,8 +28,6 @@ const STALL_LIMIT: f32 = 8.0;
 /// Nobody gains ground unless the defender's enemies together are at least
 /// this strong compared with the defender's whole army.
 const OVERMATCH: f32 = 0.8;
-/// Of every share of land lost, this much of the army is lost with it.
-const ARMY_PER_LAND: f32 = 0.85;
 /// A country that has lost land can no longer call up new people.
 pub(crate) const WHOLE: f32 = 0.97;
 /// A wide front gains more in total than a narrow one, up to this factor.
@@ -177,7 +175,6 @@ impl PlayState {
         let mut advancing: HashSet<(CountryId, CountryId)> = HashSet::new();
         let mut pushed: HashSet<(u32, CountryId)> = HashSet::new();
         let mut lost_land: HashMap<CountryId, CountryId> = HashMap::new();
-        let mut taken: HashMap<CountryId, f32> = HashMap::new();
 
         let mut i = 0;
         while i < self.offensives.len() {
@@ -315,7 +312,6 @@ impl PlayState {
                     tick.changed.push(p);
                     if def != NO_COUNTRY {
                         lost_land.insert(def, att);
-                        *taken.entry(def).or_default() += pack.provinces[p as usize].area_km2;
                     }
                 }
             }
@@ -337,15 +333,7 @@ impl PlayState {
         });
 
         self.casualties(&contact, &advancing, weeks);
-        // soldiers, depots and factories go with the land
-        let area = areas(pack, state);
-        for (c, lost) in taken {
-            let left = area.get(c as usize).copied().unwrap_or(0.0);
-            if let Some(f) = self.forces.get_mut(c as usize) {
-                f.lose_land(lost / (left + lost).max(1.0) * ARMY_PER_LAND);
-            }
-        }
-        self.mobilise(&area, weeks);
+        self.mobilise(&areas(pack, state), weeks);
         self.surrenders(pack, state, &lost_land, &graph, tick);
     }
 
