@@ -476,6 +476,9 @@ pub fn build_map(ui: &Ui, v: &View) -> El {
     if let Some(p) = play_ui::resource_plate(ui, v) {
         root = root.child(p);
     }
+    if let Some(b) = play_ui::stance_buttons(ui, v) {
+        root = root.child(b);
+    }
 
     // province card
     if let Some(p) = s.selected {

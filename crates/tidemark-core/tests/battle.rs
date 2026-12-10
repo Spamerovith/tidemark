@@ -1,6 +1,6 @@
 //! The reported bug: Ukraine, with a hundred times the army, lost to Moldova.
 
-use tidemark_core::military::{province_worth, Tech};
+use tidemark_core::military::{province_worth, Stance, Tech};
 use tidemark_core::pack::WorldPack;
 use tidemark_core::rules::{areas, Difficulty, Goal, PlayState};
 use tidemark_core::split::Stroke;
@@ -319,4 +319,111 @@ fn half_the_regions_are_about_half_the_country() {
     play.hand_over(&pack, &state, &before);
     assert_eq!(play.forces[ukr as usize].troops, 0.0);
     assert_eq!(play.forces[ukr as usize].gdp, 0.0);
+}
+
+/// The player is Ukraine and Russia attacks it for a year, each with the
+/// given army and the matching share of its equipment. Returns the share of
+/// Ukraine not yet overrun, and both sides' losses (Russia first).
+fn russia_attacks(troops_ru: f32, troops_ua: f32, focus: bool) -> (f32, f32, f32) {
+    let mut pack = world();
+    let mut state = MapState::from_pack(&pack);
+    let rus = state.country_by_tag("RUS").unwrap();
+    let ukr = state.country_by_tag("UKR").unwrap();
+    let mut play = PlayState::new(&pack, &state, ukr, Difficulty::Normal, Goal::Free, 2026, 5);
+    for (c, troops) in [(rus, troops_ru), (ukr, troops_ua)] {
+        let f = &mut play.forces[c as usize];
+        let k = troops / f.troops;
+        f.troops = troops;
+        f.tanks *= k;
+        f.aircraft *= k;
+        f.drones *= k;
+        f.initial_troops = troops;
+    }
+    if focus {
+        play.forces[ukr as usize].grant(Tech::Independence);
+    }
+    let start = areas(&pack, &state)[ukr as usize];
+    play.declare_war(rus, ukr);
+    let mut losses = (0.0, 0.0);
+    for _ in 0..104 {
+        play.advance(&mut pack, &mut state, 0.5);
+        let Some(w) = play.war(rus, ukr) else { break };
+        losses = (w.losses_a, w.losses_b);
+    }
+    // provinces only partly overrun count by how far the front has got
+    let overrun: f32 = play
+        .front
+        .iter()
+        .filter(|f| f.attacker == rus && state.owner(f.province) == ukr)
+        .map(|f| pack.provinces[f.province as usize].area_km2 * f.progress)
+        .sum();
+    let left = (areas(&pack, &state)[ukr as usize] - overrun) / start;
+    (left, losses.0, losses.1)
+}
+
+#[test]
+fn the_focus_lets_600k_hold_a_million() {
+    let (without, ..) = russia_attacks(1_000_000.0, 600_000.0, false);
+    let (with, russian, ukrainian) = russia_attacks(1_000_000.0, 600_000.0, true);
+    println!("1M vs 600k: {without} without, {with} with; losses {russian} / {ukrainian}");
+    assert!(with > 0.97, "Ukraine holds {with}");
+    assert!(
+        without < 0.92,
+        "without the focus Russia advances: {without}"
+    );
+    assert!(russian > ukrainian * 2.5, "{russian} vs {ukrainian}");
+}
+
+#[test]
+fn three_million_still_break_through() {
+    let (kept, ..) = russia_attacks(3_000_000.0, 400_000.0, true);
+    println!("3M vs 400k with the focus: Ukraine keeps {kept}");
+    assert!(kept < 0.75, "Ukraine holds {kept}");
+}
+
+#[test]
+fn the_focus_opens_only_while_russia_is_winning_and_the_ai_takes_it() {
+    let mut pack = world();
+    let mut state = MapState::from_pack(&pack);
+    let rus = state.country_by_tag("RUS").unwrap();
+    let ukr = state.country_by_tag("UKR").unwrap();
+    let mut play = PlayState::new(&pack, &state, rus, Difficulty::Easy, Goal::Free, 2026, 5);
+    play.advance(&mut pack, &mut state, 0.5);
+    assert!(!play.forces[ukr as usize].can_research(Tech::Independence, 2026));
+    play.forces[rus as usize].troops = 3_000_000.0;
+    play.declare_war(rus, ukr);
+    let mut taken = false;
+    for _ in 0..60 {
+        play.advance(&mut pack, &mut state, 0.5);
+        let f = &play.forces[ukr as usize];
+        taken |= f.progress(Tech::Independence).is_some() || f.has(Tech::Independence);
+    }
+    assert!(taken, "the AI never took its focus");
+    assert!(!play.forces[rus as usize].can_research(Tech::Independence, 2026));
+}
+
+#[test]
+fn an_army_told_to_defend_stays_put() {
+    let mut pack = world();
+    let mut state = MapState::from_pack(&pack);
+    let ukr = state.country_by_tag("UKR").unwrap();
+    let mda = state.country_by_tag("MDA").unwrap();
+    let mut play = PlayState::new(&pack, &state, ukr, Difficulty::Easy, Goal::Free, 2026, 3);
+    play.forces[ukr as usize].stance = Stance::Defend;
+    play.declare_war(ukr, mda);
+    for _ in 0..20 {
+        play.advance(&mut pack, &mut state, 0.5);
+    }
+    assert!(play.front.iter().all(|f| f.attacker != ukr));
+    play.forces[ukr as usize].stance = Stance::Attack;
+    for _ in 0..4 {
+        play.advance(&mut pack, &mut state, 0.5);
+    }
+    let moved = play.front.iter().any(|f| f.attacker == ukr)
+        || state
+            .owners
+            .iter()
+            .zip(&pack.provinces)
+            .any(|(&o, p)| o == ukr && p.country == mda);
+    assert!(moved);
 }

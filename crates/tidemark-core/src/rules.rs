@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::geom::{ring_crossings, P2};
 use crate::military::{
-    province_worth, starting_forces, Building, Forces, Spoils, Tech, Unit, Worth,
+    province_worth, starting_forces, Building, Effect, Forces, Spoils, Stance, Tech, Unit, Worth,
 };
 use crate::pack::{WorldPack, NO_COUNTRY, NO_PROVINCE};
 use crate::split::{self, Cover, Cut, Stroke};
@@ -150,6 +150,10 @@ pub enum Event {
         a: CountryId,
         b: CountryId,
     },
+    /// A national focus can now be researched.
+    FocusOpened {
+        country: CountryId,
+    },
     Encircled {
         country: CountryId,
         troops: f32,
@@ -208,6 +212,9 @@ pub struct PlayState {
     /// Area of every country at the start.
     #[serde(default)]
     pub(crate) initial_area: Vec<f32>,
+    /// `(Ukraine, Russia)`, for the national focus.
+    #[serde(default)]
+    pub(crate) rivals: Option<(CountryId, CountryId)>,
 }
 
 /// What an attack would involve.
@@ -348,6 +355,7 @@ impl PlayState {
             ai_clock: 0.0,
             pocket_clock: 0.0,
             initial_area: areas(pack, state),
+            rivals: None,
         }
     }
 
@@ -723,6 +731,7 @@ impl PlayState {
             }
         }
 
+        self.update_focus(pack, state, &mut tick);
         self.fight(pack, state, weeks, &mut tick);
         self.run_landings(pack, state, weeks, &mut tick);
 
@@ -992,6 +1001,10 @@ impl PlayState {
         // an invaded country has nobody left to call up
         let invaded = self.fighting(c) && self.kept(&area, c) < crate::war::WHOLE;
         self.ai_shop(c, !invaded);
+        // everyone at war watches the front and gives orders
+        for &a in &fighting {
+            self.ai_orders(a);
+        }
 
         // neighbouring (own province, foreign province, foreign owner)
         let mut options: Vec<(u32, u32, CountryId)> = Vec::new();
@@ -1021,7 +1034,27 @@ impl PlayState {
         }
     }
 
-    /// The AI spends spare money and picks research.
+    /// Dig in when the enemies are stronger, advance when they are not.
+    fn ai_orders(&mut self, c: CountryId) {
+        let enemies = self.enemies(c);
+        let Some(&first) = enemies.first() else {
+            if let Some(f) = self.forces.get_mut(c as usize) {
+                f.stance = Stance::Attack;
+            }
+            return;
+        };
+        let theirs: f32 = enemies.iter().map(|&e| self.power_against(e, c)).sum();
+        let mine = self.power_against(c, first);
+        if let Some(f) = self.forces.get_mut(c as usize) {
+            f.stance = if mine < theirs {
+                Stance::Defend
+            } else {
+                Stance::Attack
+            };
+        }
+    }
+
+    /// The AI picks research, builds up its economy and buys what it can use.
     fn ai_shop(&mut self, c: CountryId, recruit: bool) {
         let year = self.year();
         let war = self.fighting(c);
@@ -1034,8 +1067,17 @@ impl PlayState {
             let open: Vec<Tech> = Tech::all()
                 .filter(|&t| f.can_research(t, year) && f.progress(t).is_none())
                 .collect();
-            if !open.is_empty() {
-                let t = open[(tech_roll * open.len() as f32) as usize % open.len()];
+            // more slots first, drones when there is a war, then anything
+            let wanted = open
+                .iter()
+                .copied()
+                .find(|t| t.info().effects.iter().any(|e| e.0 == Effect::Slot))
+                .filter(|_| tech_roll < 0.6)
+                .or_else(|| open.iter().copied().find(|&t| war && t == Tech::Fpv));
+            let any = open
+                .get((tech_roll * open.len() as f32) as usize % open.len().max(1))
+                .copied();
+            if let Some(t) = wanted.or(any) {
                 f.start_research(t, year);
             }
         }
@@ -1046,19 +1088,23 @@ impl PlayState {
         if f.power_factor() < 1.0 {
             f.build(Building::PowerPlant);
         }
-        if tech_roll > 0.97 {
+        // spare money goes into factories
+        if tech_roll > 0.97 || f.money > f.building_price(Building::Factory) * 6.0 {
             f.build(Building::Factory);
         }
         if !recruit {
             return;
         }
         let fuel_ok = f.fuel_factor() >= 1.0;
+        let power_ok = f.power_factor() >= 1.0;
         // the AI does not grow far beyond its starting army
         if f.troops > f.initial_troops * 1.35 + 20_000.0 && roll < 0.45 {
             return;
         }
-        let unit = if roll < 0.45 {
+        let unit = if roll < 0.4 {
             Unit::Troops
+        } else if roll < 0.55 && power_ok && f.has(Tech::ElectricTank) {
+            Unit::ElectricTanks
         } else if roll < 0.62 && fuel_ok {
             Unit::Tanks
         } else if roll < 0.74 && fuel_ok {
@@ -1068,7 +1114,7 @@ impl PlayState {
         } else {
             Unit::Troops
         };
-        if (war && tech_roll < 0.3) || roll < 0.1 {
+        if (war && tech_roll < 0.4) || roll < 0.1 {
             f.buy(unit);
         }
     }

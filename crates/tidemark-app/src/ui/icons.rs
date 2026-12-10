@@ -71,6 +71,9 @@ pub enum Icon {
     Chip,
     Flask,
     Satellite,
+    // army orders
+    Swords,
+    Shield,
 }
 
 /// SVG path data for each icon, taken from the design mockups.
@@ -123,6 +126,8 @@ pub fn path_data(icon: Icon) -> &'static [&'static str] {
         Icon::Drone => &["M9 10h6v4H9z", "M9 10L5 6M15 10l4-4M9 14l-4 4M15 14l4 4", "M2.500 6h5M16.500 6h5M2.500 18h5M16.500 18h5"],
         Icon::Swarm => &["M5 7h4M7 7v3M3.500 5h3M7.500 5h3", "M15 7h4M17 7v3M13.500 5h3M17.500 5h3", "M10 17h4M12 17v3M8.500 15h3M12.500 15h3"],
         Icon::Radio => &["M12 12v9M8 21h8", "M12 12v.01", "M8.500 8.500a5 5 0 0 0 0 7M15.500 8.500a5 5 0 0 1 0 7", "M5.500 5.500a9 9 0 0 0 0 13M18.500 5.500a9 9 0 0 1 0 13"],
+        Icon::Swords => &["M4 4h3l10 10-3 3L4 7z", "M20 4h-3L7 14l3 3L20 7z", "M5 19l4-4M19 19l-4-4"],
+        Icon::Shield => &["M12 3l8 3v6c0 5-3.500 8-8 9c-4.500-1-8-4-8-9V6z", "M8.500 12l2.500 2.500l4.500-5"],
         Icon::Helmet => &["M4 15c0-6 3.500-10 8-10s8 4 8 10z", "M2.500 15h19", "M7 15v2c0 1.500 2 3 5 3"],
         Icon::Vest => &["M7 3l2 3h6l2-3l3 3l-2 4v11H6V10L4 6z", "M9 12h6M9 16h6"],
         Icon::Medic => &["M9 3h6v6h6v6h-6v6H9v-6H3V9h6z"],
@@ -299,6 +304,8 @@ mod tests {
             Icon::Chip,
             Icon::Flask,
             Icon::Satellite,
+            Icon::Swords,
+            Icon::Shield,
         ];
         for i in all {
             let m = tessellate(i, 24.0, 1.8);

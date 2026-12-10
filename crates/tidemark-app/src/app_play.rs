@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use tidemark_core::geom::P2;
-use tidemark_core::military::{Tech, BUILDINGS, UNITS};
+use tidemark_core::military::{Stance, Tech, BUILDINGS, UNITS};
 use tidemark_core::pack::{WorldPack, NO_COUNTRY, NO_PROVINCE};
 use tidemark_core::palette;
 use tidemark_core::rules::{AttackError, Event, Goal, Outcome, MAX_PROVINCES};
@@ -303,6 +303,16 @@ impl Core {
                 Event::OffensiveFailed { attacker, .. } if attacker == player => {
                     news = Some(tr("war.failed").to_string());
                 }
+                Event::FocusOpened { country } if country == player => {
+                    news = Some(tr("war.focus_open").to_string());
+                    alarm = true;
+                }
+                Event::Researched {
+                    country,
+                    tech: Tech::Independence,
+                } if mine.contains(&country) => {
+                    news = Some(trf("war.focus_enemy", &[&name(country)]));
+                }
                 Event::Researched { country, tech } if country == player => {
                     news = Some(trf("science.ready", &[tech.info().name]));
                 }
@@ -412,6 +422,24 @@ impl Core {
             .collect();
         v.sort_unstable();
         v
+    }
+
+    /// Order the whole army to attack or to dig in.
+    pub fn set_stance(&mut self, index: u8) {
+        let Some(s) = &mut self.session else { return };
+        let Some(play) = &mut s.play else { return };
+        let player = play.player as usize;
+        let Some(f) = play.forces.get_mut(player) else {
+            return;
+        };
+        let (stance, news) = if index == 1 {
+            (Stance::Defend, "stance.defend_on")
+        } else {
+            (Stance::Attack, "stance.attack_on")
+        };
+        f.stance = stance;
+        s.dirty = true;
+        self.ui.toast(tr(news));
     }
 
     pub(crate) fn open_panel(&mut self, o: Overlay) {

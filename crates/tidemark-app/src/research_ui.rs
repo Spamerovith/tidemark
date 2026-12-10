@@ -231,6 +231,7 @@ fn miniature(t: Tech) -> Icon {
         Tech::ShaleOil => Icon::Derrick,
         Tech::ResearchTown => Icon::Flask,
         Tech::ThinkTank => Icon::Star,
+        Tech::Independence => Icon::Shield,
     }
 }
 
@@ -326,16 +327,29 @@ pub fn research_screen(ui: &Ui, v: &View, k: f32) -> El {
     }
     y += cells.div_ceil(per_row) as f32 * 52.0 + 4.0;
 
-    // branch tabs, four per row
-    let tab = (ui.research_tab as usize).min(CATEGORIES.len() - 1);
+    // branch tabs, four per row; the national focus is Ukraine's alone
+    let ukraine = v
+        .session
+        .is_some_and(|s| s.state.country(play.player).is_some_and(|c| c.tag == "UKR"));
+    let tabs = if ukraine {
+        CATEGORIES.len()
+    } else {
+        CATEGORIES.len() - 1
+    };
+    let tab = (ui.research_tab as usize).min(tabs - 1);
     let tab_w = (inner - 18.0) / 4.0;
-    for (i, c) in CATEGORIES.iter().enumerate() {
+    for (i, c) in CATEGORIES.iter().take(tabs).enumerate() {
         let known = TREE
             .iter()
             .filter(|t| t.category == *c && f.has(t.tech))
             .count();
         let total = TREE.iter().filter(|t| t.category == *c).count();
         let active = i == tab;
+        // the focus is waiting to be taken
+        let urgent = *c == Category::Focus
+            && f.focus_open
+            && !f.has(Tech::Independence)
+            && f.progress(Tech::Independence).is_none();
         root = root.child(
             block(
                 x0 + (i % 4) as f32 * (tab_w + 6.0),
@@ -347,7 +361,16 @@ pub fn research_screen(ui: &Ui, v: &View, k: f32) -> El {
                 s.justify_content = JustifyContent::CENTER;
                 s.align_items = AlignItems::CENTER;
             })
-            .solid(if active { theme::ACCENT } else { CARD }, 10.0)
+            .solid(
+                if active {
+                    theme::ACCENT
+                } else if urgent {
+                    GOLD
+                } else {
+                    CARD
+                },
+                10.0,
+            )
             .on(Action::ResearchTab(i as u8))
             .child(El::text(
                 if known == total {
@@ -357,7 +380,7 @@ pub fn research_screen(ui: &Ui, v: &View, k: f32) -> El {
                 },
                 11.0,
                 800,
-                if active {
+                if active || urgent {
                     theme::ACCENT_INK
                 } else {
                     theme::TEXT
@@ -414,6 +437,9 @@ pub fn research_screen(ui: &Ui, v: &View, k: f32) -> El {
             let i = t.info();
             let st = status(f, t, year);
             let need = match i.parent {
+                _ if i.category == Category::Focus && !f.focus_open => {
+                    tr("science.focus_need").to_string()
+                }
                 Some(p) if !f.has(p) => trf("science.needs", &[p.info().name]),
                 _ if year < i.year => trf("science.from_year", &[&i.year.to_string()]),
                 _ => trf("science.takes", &[&weeks_left(f, t).to_string()]),

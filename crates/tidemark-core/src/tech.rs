@@ -11,9 +11,11 @@ pub enum Category {
     Economy,
     Industry,
     Science,
+    /// A national focus: only one country sees it. Keep it last.
+    Focus,
 }
 
-pub const CATEGORIES: [Category; 7] = [
+pub const CATEGORIES: [Category; 8] = [
     Category::Infantry,
     Category::Armour,
     Category::Air,
@@ -21,6 +23,7 @@ pub const CATEGORIES: [Category; 7] = [
     Category::Economy,
     Category::Industry,
     Category::Science,
+    Category::Focus,
 ];
 
 impl Category {
@@ -33,6 +36,7 @@ impl Category {
             Category::Economy => "Экономика",
             Category::Industry => "Ресурсы",
             Category::Science => "Наука",
+            Category::Focus => "Фокус",
         }
     }
 }
@@ -70,6 +74,8 @@ pub enum Effect {
     Power,
     Research,
     Slot,
+    /// Ukraine's defence against Russia.
+    LastStand,
 }
 
 /// Names of every technology. The order is stored in saves as bit numbers:
@@ -130,6 +136,7 @@ pub enum Tech {
     ShaleOil,
     ResearchTown,
     ThinkTank,
+    Independence,
 }
 
 pub struct Info {
@@ -278,6 +285,9 @@ pub const TREE: &[Info] = &[
         "Ещё одна ячейка исследований.", [(Slot, 1.0)]),
     tech!(ThinkTank, Science, 3, 1, Some(Tech::ResearchTown), 2000, 360.0, "Мозговой центр",
         "Ещё одна ячейка исследований.", [(Slot, 1.0)]),
+    tech!(Independence, Focus, 0, 1, None, 1900, 30.0, "Борьба за независимость",
+        "Вся страна на защите: оборона против России втрое крепче, а её потери огромны.",
+        [(LastStand, 1.0)]),
 ];
 
 impl Tech {

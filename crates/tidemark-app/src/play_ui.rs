@@ -2,7 +2,7 @@
 //! research sheets, scenario list, game result and the line under the finger.
 
 use taffy::prelude::*;
-use tidemark_core::military::{Forces, Unit};
+use tidemark_core::military::{Forces, Stance, Unit};
 use tidemark_core::rules::{Difficulty, Goal, Outcome, PlayState};
 use tidemark_core::scenario::SCENARIOS;
 use tidemark_core::state::CountryId;
@@ -184,6 +184,32 @@ pub fn resource_plate(ui: &Ui, v: &View) -> Option<El> {
         }
     }
     Some(e)
+}
+
+/// The two army orders, under the speed button.
+pub fn stance_buttons(ui: &Ui, v: &View) -> Option<El> {
+    let play = v.session?.play.as_ref()?;
+    let now = play.forces.get(play.player as usize)?.stance;
+    let button = |icon, label: &str, stance, index| {
+        let on = now == stance;
+        let ink = if on { theme::ACCENT_INK } else { theme::TEXT };
+        let e = El::col().size(84.0, 60.0).center().gap(3.0);
+        let e = if on {
+            e.solid(theme::ACCENT, 18.0)
+        } else {
+            e.glass(18.0)
+        };
+        e.on(Action::SetStance(index))
+            .child(El::icon(icon, 26.0, 1.8, ink))
+            .child(El::text(label, 11.0, 800, ink))
+    };
+    Some(
+        El::col()
+            .abs(Some(ui.insets[0] + 140.0), Some(14.0), None, None)
+            .gap(8.0)
+            .child(button(Icon::Swords, tr("stance.attack"), Stance::Attack, 0))
+            .child(button(Icon::Shield, tr("stance.defend"), Stance::Defend, 1)),
+    )
 }
 
 /// A number written across the map, centred on a map point.

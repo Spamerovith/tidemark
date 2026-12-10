@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::geom::P2;
-use crate::military::{Effect, Forces};
+use crate::military::{Effect, Forces, Stance, Tech};
 use crate::pack::{WorldPack, NO_COUNTRY};
 use crate::rules::{areas, province_contains, Event, Graph, Offensive, PlayState, Tick};
 use crate::state::{CountryId, MapState};
@@ -28,6 +28,20 @@ const STALL_LIMIT: f32 = 8.0;
 /// Nobody gains ground unless the defender's enemies together are at least
 /// this strong compared with the defender's whole army.
 const OVERMATCH: f32 = 0.8;
+/// Defence of an army ordered to dig in.
+const DUG_IN: f32 = 1.5;
+/// Share of the usual losses of an army that is dug in.
+const DUG_IN_LOSSES: f32 = 0.7;
+/// Defence of Ukraine fighting for its independence: 600 thousand can hold a
+/// million, but three million still break through 400 thousand.
+const LAST_STAND: f32 = 3.2;
+/// It works in full while the attacker has at most this many soldiers per
+/// defender, and fades as the odds get worse.
+const LAST_STAND_ODDS: f32 = 2.0;
+/// How many more soldiers the attacker loses against it, and the share of the
+/// usual losses the defender takes.
+const LAST_STAND_LOSSES: f32 = 4.0;
+const LAST_STAND_SAVED: f32 = 0.45;
 /// A country that has lost land can no longer call up new people.
 pub(crate) const WHOLE: f32 = 0.97;
 /// A wide front gains more in total than a narrow one, up to this factor.
@@ -116,8 +130,85 @@ impl PlayState {
         if c == NO_COUNTRY {
             return 1.0;
         }
-        let forts = 1.0 + self.forces[c as usize].bonus(Effect::Defence);
-        self.committed(c, foe) * DEFENCE * forts
+        let f = &self.forces[c as usize];
+        // the focus already is a defence: it does not stack with digging in
+        let dug = if self.last_stand(c, foe) {
+            self.resolve(c, foe)
+        } else if f.stance == Stance::Defend {
+            DUG_IN
+        } else {
+            1.0
+        };
+        let wall = DEFENCE * (1.0 + f.bonus(Effect::Defence)) * dug;
+        self.committed(c, foe) * wall
+    }
+
+    /// Is `c` making its last stand against `foe` (the Ukrainian focus)?
+    pub fn last_stand(&self, c: CountryId, foe: CountryId) -> bool {
+        self.rivals == Some((c, foe))
+            && self
+                .forces
+                .get(c as usize)
+                .is_some_and(|f| f.has(Tech::Independence))
+    }
+
+    /// How many times harder the last stand of `c` is to break right now:
+    /// no spirit holds against an attacker many times its number.
+    fn resolve(&self, c: CountryId, foe: CountryId) -> f32 {
+        let troops = |c: CountryId| self.forces.get(c as usize).map_or(0.0, |f| f.troops);
+        let odds = troops(foe) / troops(c).max(1.0);
+        (LAST_STAND * (LAST_STAND_ODDS / odds.max(LAST_STAND_ODDS)).powf(0.7)).max(DUG_IN)
+    }
+
+    /// Area `att` has fought its way into: land born `def` that it holds, and
+    /// how far its fronts have got.
+    fn ground(&self, pack: &WorldPack, state: &MapState, att: CountryId, def: CountryId) -> f32 {
+        let taken: f32 = pack
+            .provinces
+            .iter()
+            .zip(&state.owners)
+            .filter(|(p, &o)| p.country == def && o == att)
+            .map(|(p, _)| p.area_km2)
+            .sum();
+        let pushing: f32 = self
+            .front
+            .iter()
+            .filter(|f| f.attacker == att && state.owner(f.province) == def)
+            .map(|f| pack.provinces[f.province as usize].area_km2 * f.progress)
+            .sum();
+        taken + pushing
+    }
+
+    /// Open Ukraine's national focus while Russia is winning the war. The AI
+    /// takes it at once.
+    pub(crate) fn update_focus(&mut self, pack: &WorldPack, state: &MapState, tick: &mut Tick) {
+        let (Some(ukr), Some(rus)) = (state.country_by_tag("UKR"), state.country_by_tag("RUS"))
+        else {
+            return;
+        };
+        self.rivals = Some((ukr, rus));
+        let losing = self.at_war(ukr, rus)
+            && self.ground(pack, state, rus, ukr) > self.ground(pack, state, ukr, rus);
+        let year = self.year();
+        let player = self.player;
+        let Some(f) = self.forces.get_mut(ukr as usize) else {
+            return;
+        };
+        let news = losing && !f.focus_open && !f.has(Tech::Independence);
+        f.focus_open = losing;
+        if news {
+            tick.events.push(Event::FocusOpened { country: ukr });
+        }
+        if ukr != player
+            && f.can_research(Tech::Independence, year)
+            && f.progress(Tech::Independence).is_none()
+        {
+            // whatever else was being studied can wait
+            if f.projects.len() >= f.slots() {
+                f.projects.pop();
+            }
+            f.start_research(Tech::Independence, year);
+        }
     }
 
     /// Every war has both armies pressing along the border.
@@ -233,7 +324,9 @@ impl PlayState {
                 + f.bonus(Effect::Speed) * 0.6)
                 .min(2.0);
             let hopeless = ratio < BREAKTHROUGH || !self.overmatched(att, def);
-            let speed = if hopeless || f.troops < 500.0 {
+            // an army told to dig in only moves where an arrow was drawn
+            let holding_back = auto && f.stance == Stance::Defend;
+            let speed = if hopeless || holding_back || f.troops < 500.0 {
                 0.0
             } else {
                 ADVANCE * (ratio - 0.62).min(1.6) * mobility
@@ -369,8 +462,31 @@ impl PlayState {
                 f.bleed((fallen / f.troops.max(1.0)).min(0.06 * weeks.max(0.05)));
                 before - f.troops
             };
-            let lost_a = lose(&mut self.forces[a as usize], engaged(pa, pb) * cost((a, b)));
-            let lost_b = lose(&mut self.forces[b as usize], engaged(pb, pa) * cost((b, a)));
+            // how much worse or better a side fares than usual
+            let toll = |me: CountryId, foe: CountryId| {
+                let mut k = if self.last_stand(me, foe) {
+                    LAST_STAND_SAVED
+                } else if self.forces[me as usize].stance == Stance::Defend {
+                    DUG_IN_LOSSES
+                } else {
+                    1.0
+                };
+                if self.last_stand(foe, me) {
+                    // as bloody as the defence is strong
+                    let full = (self.resolve(foe, me) - 1.0) / (LAST_STAND - 1.0);
+                    k *= 1.0 + (LAST_STAND_LOSSES - 1.0) * full;
+                }
+                k
+            };
+            let (ta, tb) = (toll(a, b), toll(b, a));
+            let lost_a = lose(
+                &mut self.forces[a as usize],
+                engaged(pa, pb) * cost((a, b)) * ta,
+            );
+            let lost_b = lose(
+                &mut self.forces[b as usize],
+                engaged(pb, pa) * cost((b, a)) * tb,
+            );
             let now = self.weeks;
             let w = &mut self.wars[n];
             w.losses_a += lost_a;

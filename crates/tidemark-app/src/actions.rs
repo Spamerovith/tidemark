@@ -23,6 +23,8 @@ pub enum Action {
     StartScenario(u8),
     CycleDifficulty,
     CycleSpeed,
+    /// Army orders: 0 attack, 1 defend.
+    SetStance(u8),
     CycleBrush,
     KeepPlaying,
     DeclareWar,

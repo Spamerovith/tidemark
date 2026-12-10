@@ -361,6 +361,7 @@ impl Core {
                     s.speed = (s.speed + 1) % 4;
                 }
             }
+            Action::SetStance(i) => self.set_stance(i),
             Action::CycleBrush => {
                 if let Some(s) = &mut self.session {
                     s.brush = (s.brush + 1) % 3;

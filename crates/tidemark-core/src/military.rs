@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::pack::{WorldPack, NO_COUNTRY};
 use crate::state::MapState;
+use crate::tech::Category;
 pub use crate::tech::{Effect, Tech, TREE};
 
 /// How well conquered people, factories and wells work for the conqueror.
@@ -199,6 +200,16 @@ pub const BUILDINGS: [Building; 3] = [Building::Factory, Building::Refinery, Bui
 /// The most of one kind a country can build.
 pub const MAX_BUILDINGS: f32 = 10.0;
 
+/// Orders for the whole army.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Stance {
+    /// Push forward along every front.
+    #[default]
+    Attack,
+    /// Stay put, dig in: much harder to break and fewer losses.
+    Defend,
+}
+
 /// A technology being researched.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Project {
@@ -249,6 +260,10 @@ pub struct Forces {
     pub initial_troops: f32,
     /// People of conquered land who are on their way into the army.
     pub recruits: f32,
+    /// What the army was ordered to do.
+    pub stance: Stance,
+    /// The war has reached the point where the national focus can be taken.
+    pub focus_open: bool,
 }
 
 /// Weekly flows, for display and simulation.
@@ -462,7 +477,10 @@ impl Forces {
     /// Is `t` open for research (regardless of free slots)?
     pub fn can_research(&self, t: Tech, year: u32) -> bool {
         let i = t.info();
-        !self.has(t) && year >= i.year && i.parent.map(|p| self.has(p)).unwrap_or(true)
+        !self.has(t)
+            && year >= i.year
+            && i.parent.map(|p| self.has(p)).unwrap_or(true)
+            && (i.category != Category::Focus || self.focus_open)
     }
 
     /// Put `t` into a free slot.
