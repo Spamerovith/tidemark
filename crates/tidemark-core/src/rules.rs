@@ -1081,8 +1081,8 @@ impl PlayState {
         }
         let flows = f.flows(true);
         let fuel_ok = flows.fuel_in > flows.fuel_out;
-        // keep a reserve and stop at twice the starting army
-        if f.troops > f.initial_troops * 2.0 + 20_000.0 && roll < 0.45 {
+        // the AI does not grow far beyond its starting army
+        if f.troops > f.initial_troops * 1.35 + 20_000.0 && roll < 0.45 {
             return;
         }
         let unit = if roll < 0.45 {
@@ -1096,7 +1096,7 @@ impl PlayState {
         } else {
             Unit::Troops
         };
-        if (war && tech_roll < 0.5) || roll < 0.12 {
+        if (war && tech_roll < 0.3) || roll < 0.1 {
             f.buy(unit);
         }
     }

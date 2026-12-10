@@ -348,7 +348,7 @@ impl Forces {
             0.0
         };
         let fuel_in = self.oil + self.gdp * 0.09 + 3.0 + synth;
-        let fuel_out = (self.tanks * 0.05 + self.aircraft * 0.6 + self.troops / 1000.0 * 0.04)
+        let fuel_out = (self.tanks * 0.05 + self.aircraft * 0.35 + self.troops / 1000.0 * 0.04)
             * tempo
             * logistics;
         let (power_have, power_need) = self.power_flow();
