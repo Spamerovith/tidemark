@@ -956,6 +956,78 @@ fn estimate(area_km2: f32) -> Row {
     )
 }
 
+/// `(tag, population M, troops k, tanks, aircraft)` of the countries as they
+/// were. Today's figures of the same land say nothing about the past: the
+/// Netherlands with Indonesia would out-man Germany.
+type Past = (&'static str, f32, f32, f32, f32);
+
+#[rustfmt::skip]
+const IN_1914: &[Past] = &[
+    ("RUS", 170.0, 1400.0, 0.0, 250.0), ("DEU", 67.0, 850.0, 0.0, 230.0),
+    ("FRA", 40.0, 800.0, 0.0, 160.0), ("GBR", 46.0, 400.0, 0.0, 110.0),
+    ("AUH", 52.0, 450.0, 0.0, 80.0), ("ITA", 36.0, 300.0, 0.0, 60.0),
+    ("TUR", 21.0, 250.0, 0.0, 10.0), ("JPN", 52.0, 300.0, 0.0, 20.0),
+    ("USA", 99.0, 165.0, 0.0, 20.0), ("CHN", 430.0, 500.0, 0.0, 5.0),
+    ("SRB", 4.5, 90.0, 0.0, 5.0), ("BEL", 7.6, 48.0, 0.0, 12.0),
+    ("NLD", 6.2, 35.0, 0.0, 5.0), ("PRT", 6.0, 30.0, 0.0, 0.0),
+    ("ESP", 20.0, 140.0, 0.0, 10.0), ("ROU", 7.5, 100.0, 0.0, 5.0),
+    ("BGR", 4.8, 65.0, 0.0, 5.0), ("GRC", 4.8, 60.0, 0.0, 5.0),
+    ("SWE", 5.7, 40.0, 0.0, 5.0), ("NOR", 2.4, 12.0, 0.0, 0.0),
+    ("DNK", 2.9, 14.0, 0.0, 0.0), ("CHE", 3.9, 40.0, 0.0, 0.0),
+    ("BRA", 25.0, 30.0, 0.0, 0.0), ("ARG", 7.9, 25.0, 0.0, 0.0),
+    ("MEX", 15.0, 60.0, 0.0, 0.0), ("IRN", 11.0, 25.0, 0.0, 0.0),
+];
+
+#[rustfmt::skip]
+const IN_1936: &[Past] = &[
+    ("RUS", 168.0, 1500.0, 12000.0, 5000.0), ("DEU", 67.0, 800.0, 2000.0, 2600.0),
+    ("FRA", 42.0, 600.0, 2500.0, 1500.0), ("GBR", 47.0, 380.0, 600.0, 1400.0),
+    ("ITA", 43.0, 450.0, 900.0, 1500.0), ("JPN", 70.0, 600.0, 900.0, 1600.0),
+    ("USA", 128.0, 330.0, 400.0, 1200.0), ("CHN", 480.0, 1500.0, 50.0, 200.0),
+    ("POL", 34.0, 280.0, 600.0, 400.0), ("CZE", 15.0, 180.0, 350.0, 450.0),
+    ("YUG", 15.0, 130.0, 100.0, 300.0), ("ROU", 19.0, 160.0, 100.0, 250.0),
+    ("ESP", 25.0, 150.0, 60.0, 200.0), ("TUR", 17.0, 170.0, 80.0, 150.0),
+    ("NLD", 8.5, 40.0, 40.0, 130.0), ("BEL", 8.3, 90.0, 150.0, 180.0),
+    ("CHE", 4.2, 50.0, 20.0, 100.0), ("AUT", 6.7, 40.0, 40.0, 60.0),
+    ("HUN", 9.0, 55.0, 60.0, 80.0), ("BGR", 6.2, 50.0, 20.0, 60.0),
+    ("GRC", 7.0, 70.0, 30.0, 100.0), ("SWE", 6.3, 40.0, 50.0, 150.0),
+    ("FIN", 3.6, 35.0, 40.0, 100.0), ("NOR", 2.9, 15.0, 0.0, 50.0),
+    ("DNK", 3.7, 15.0, 10.0, 40.0), ("PRT", 7.5, 40.0, 10.0, 60.0),
+    ("LTU", 2.5, 22.0, 30.0, 60.0), ("LVA", 2.0, 20.0, 20.0, 50.0),
+    ("EST", 1.1, 15.0, 15.0, 40.0), ("IRL", 3.0, 7.0, 0.0, 10.0),
+    ("BRA", 40.0, 80.0, 30.0, 100.0), ("ARG", 13.0, 50.0, 30.0, 100.0),
+    ("MEX", 19.0, 60.0, 0.0, 40.0), ("IRN", 14.0, 100.0, 50.0, 100.0),
+];
+
+#[rustfmt::skip]
+const IN_1989: &[Past] = &[
+    ("RUS", 287.0, 4200.0, 53000.0, 11000.0), ("USA", 247.0, 2100.0, 15500.0, 13000.0),
+    ("CHN", 1120.0, 3000.0, 9000.0, 5000.0), ("IND", 840.0, 1260.0, 3200.0, 1300.0),
+    ("DEU", 79.0, 670.0, 7000.0, 1500.0), ("FRA", 56.0, 460.0, 1300.0, 1200.0),
+    ("GBR", 57.0, 310.0, 1300.0, 1100.0), ("ITA", 57.0, 390.0, 1700.0, 700.0),
+    ("TUR", 55.0, 650.0, 3700.0, 700.0), ("PRK", 20.0, 1000.0, 3500.0, 750.0),
+    ("KOR", 42.0, 650.0, 1500.0, 700.0), ("VNM", 65.0, 1000.0, 1600.0, 300.0),
+    ("IRQ", 17.0, 900.0, 5500.0, 600.0), ("IRN", 54.0, 600.0, 800.0, 200.0),
+    ("PAK", 108.0, 520.0, 1700.0, 500.0), ("JPN", 123.0, 247.0, 1200.0, 900.0),
+    ("ISR", 4.5, 175.0, 3800.0, 700.0), ("EGY", 55.0, 450.0, 2400.0, 500.0),
+    ("SYR", 12.0, 400.0, 4000.0, 600.0), ("POL", 38.0, 350.0, 3000.0, 500.0),
+    ("CZE", 15.6, 200.0, 3200.0, 400.0), ("YUG", 23.7, 180.0, 1600.0, 450.0),
+    ("ROU", 23.0, 170.0, 1500.0, 350.0), ("ESP", 39.0, 270.0, 800.0, 400.0),
+    ("GRC", 10.0, 200.0, 1900.0, 500.0), ("NLD", 14.8, 100.0, 900.0, 200.0),
+    ("BEL", 9.9, 90.0, 330.0, 180.0),
+];
+
+/// The era's table, and how many people a country outside it had for every
+/// one living there today.
+fn past(year: u32) -> Option<(&'static [Past], f32)> {
+    match year {
+        0..=1925 => Some((IN_1914, 0.15)),
+        1926..=1950 => Some((IN_1936, 0.2)),
+        1951..=2005 => Some((IN_1989, 0.6)),
+        _ => None,
+    }
+}
+
 /// What the era allows: `(troops, tanks, aircraft, drones, gdp, power, oil)`.
 fn era(year: u32) -> [f32; 7] {
     match year {
@@ -1004,12 +1076,29 @@ pub fn starting_forces(pack: &WorldPack, state: &MapState, year: u32) -> Vec<For
     }
     let e = era(year);
     acc.into_iter()
-        .map(|[pop, gdp, troops, tanks, air, drones, oil, power]| {
-            let troops = (troops * 1000.0 * e[0]).max(0.0);
+        .enumerate()
+        .map(|(i, [pop, gdp, troops, tanks, air, drones, oil, power])| {
+            let mut pop = pop;
+            let mut troops = (troops * 1000.0 * e[0]).max(0.0);
+            let mut tanks = tanks * e[1];
+            let mut air = air * e[2];
+            // a country wiped off this map gets nothing from the table
+            if let Some((table, people)) = past(year).filter(|_| pop > 0.0) {
+                let tag = state.countries[i].tag.as_str();
+                if let Some(&(_, p, t, armour, planes)) = table.iter().find(|r| r.0 == tag) {
+                    (pop, troops, tanks, air) = (p, t * 1000.0, armour, planes);
+                } else {
+                    pop *= people;
+                    // at most 0.6% of the people in a peacetime army
+                    let most = pop * 6_000.0 + 500.0;
+                    let k = (most / troops.max(1.0)).min(1.0);
+                    (troops, tanks, air) = (troops * k, tanks * k, air * k);
+                }
+            }
             let mut f = Forces {
                 troops,
-                tanks: (tanks * e[1]).round(),
-                aircraft: (air * e[2]).round(),
+                tanks: tanks.round(),
+                aircraft: air.round(),
                 drones: (drones * e[3]).round(),
                 population: pop,
                 gdp: gdp * e[4],

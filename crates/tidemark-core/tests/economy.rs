@@ -45,3 +45,28 @@ fn nobody_starts_in_the_red() {
         );
     }
 }
+
+/// The reported bug: in 1936 the Netherlands had a bigger army than Germany.
+#[test]
+fn old_armies_are_as_they_were() {
+    let pack = world();
+    for sc in SCENARIOS.iter().filter(|s| s.year < 2000) {
+        let state = sc.build(&pack);
+        let play = PlayState::new(&pack, &state, 0, Difficulty::Normal, sc.goal, sc.year, 1);
+        let of = |tag: &str| &play.forces[state.country_by_tag(tag).unwrap() as usize];
+        for great in ["DEU", "FRA", "RUS", "GBR"] {
+            for small in ["NLD", "BEL", "CHE", "DNK"] {
+                let (g, s) = (of(great), of(small));
+                assert!(
+                    g.troops > s.troops * 2.5 && g.population > s.population * 2.5,
+                    "{}: {great} {} / {} vs {small} {} / {}",
+                    sc.id,
+                    g.troops,
+                    g.population,
+                    s.troops,
+                    s.population
+                );
+            }
+        }
+    }
+}
