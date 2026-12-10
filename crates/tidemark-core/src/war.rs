@@ -349,10 +349,10 @@ impl PlayState {
             let Some(f) = self.forces.get_mut(c as usize) else {
                 continue;
             };
-            // slowly, up to 1% of the people or 40% above the standing army
-            let goal = (f.population * 10_000.0).max(f.initial_troops * 1.4);
+            // slowly, up to 0.4% of the people or 40% above the standing army
+            let goal = (f.population * 4_000.0).max(f.initial_troops * 1.4);
             if f.troops < goal {
-                f.troops = (f.troops + f.population * 120.0 * weeks).min(goal);
+                f.troops = (f.troops + f.population * 60.0 * weeks).min(goal);
             }
         }
     }
