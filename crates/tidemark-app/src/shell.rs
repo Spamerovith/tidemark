@@ -305,6 +305,14 @@ impl Shell {
         }
     }
 
+    /// Look for a newer release. Does nothing while one is already offered
+    /// or being downloaded.
+    pub fn check_updates(&mut self) {
+        if let Some(c) = &mut self.core {
+            c.updater.start_check();
+        }
+    }
+
     fn handle(&mut self, gs: Vec<Gesture>) {
         for g in gs {
             self.pointer(g);

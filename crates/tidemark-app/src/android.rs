@@ -126,6 +126,9 @@ impl Runner {
             MainEvent::Resume { .. } => {
                 self.resumed = true;
                 self.dirty = true;
+                // the app can stay in memory for days: look for updates
+                // every time the player comes back
+                self.shell.check_updates();
             }
             MainEvent::Pause => {
                 self.resumed = false;
