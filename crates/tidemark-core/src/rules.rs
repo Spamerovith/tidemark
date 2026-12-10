@@ -16,6 +16,7 @@ use crate::military::{
 use crate::pack::{WorldPack, NO_COUNTRY, NO_PROVINCE};
 use crate::split::{self, Cover, Cut, Stroke};
 use crate::state::{CountryId, MapState};
+use crate::strategic::Site;
 use crate::war::{Front, Landing, LANDING_WEEKS};
 
 /// The map stops being cut finer once it has this many provinces.
@@ -150,6 +151,13 @@ pub enum Event {
         a: CountryId,
         b: CountryId,
     },
+    /// A nuclear strike, or its interception.
+    Nuked {
+        by: CountryId,
+        on: CountryId,
+        at: P2,
+        intercepted: bool,
+    },
     /// A national focus can now be researched.
     FocusOpened {
         country: CountryId,
@@ -215,6 +223,15 @@ pub struct PlayState {
     /// `(Ukraine, Russia)`, for the national focus.
     #[serde(default)]
     pub(crate) rivals: Option<(CountryId, CountryId)>,
+    /// Ukraine and Russia have been at war in this game.
+    #[serde(default)]
+    pub(crate) fought: bool,
+    /// Air defences and missile silos standing on the map.
+    #[serde(default)]
+    pub sites: Vec<Site>,
+    /// Countries that were hit by a nuclear strike.
+    #[serde(default)]
+    pub(crate) nuked: Vec<CountryId>,
 }
 
 /// What an attack would involve.
@@ -337,7 +354,7 @@ impl PlayState {
                 _ => biggest[c].1,
             })
             .collect();
-        PlayState {
+        let mut play = PlayState {
             player,
             difficulty,
             goal,
@@ -356,7 +373,12 @@ impl PlayState {
             pocket_clock: 0.0,
             initial_area: areas(pack, state),
             rivals: None,
-        }
+            fought: false,
+            sites: Vec::new(),
+            nuked: Vec::new(),
+        };
+        play.arm_nuclear_powers(pack, state);
+        play
     }
 
     pub fn year(&self) -> u32 {
@@ -731,6 +753,7 @@ impl PlayState {
             }
         }
 
+        self.update_sites(state, weeks);
         self.update_focus(pack, state, &mut tick);
         self.fight(pack, state, weeks, &mut tick);
         self.run_landings(pack, state, weeks, &mut tick);
@@ -1004,6 +1027,10 @@ impl PlayState {
         // everyone at war watches the front and gives orders
         for &a in &fighting {
             self.ai_orders(a);
+        }
+        if self.fighting(c) {
+            let kept = self.kept(&area, c);
+            self.ai_strategic(pack, state, c, kept, tick);
         }
 
         // neighbouring (own province, foreign province, foreign owner)

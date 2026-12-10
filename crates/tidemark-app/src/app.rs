@@ -3,6 +3,7 @@
 use tidemark_core::pack::NO_COUNTRY;
 use tidemark_core::save::SaveGame;
 use tidemark_core::state::{Changed, MapState};
+use tidemark_core::strategic::SiteKind;
 
 use crate::actions::Action;
 use crate::app_play::Drawing;
@@ -362,6 +363,10 @@ impl Core {
                 }
             }
             Action::SetStance(i) => self.set_stance(i),
+            Action::BuyStep(i) => self.ui.buy_step = i,
+            Action::PlaceAirDefence => self.place_site(SiteKind::AirDefence),
+            Action::PlaceSilo => self.place_site(SiteKind::Silo),
+            Action::Strike => self.strike_selected(),
             Action::CycleBrush => {
                 if let Some(s) = &mut self.session {
                     s.brush = (s.brush + 1) % 3;
@@ -382,9 +387,11 @@ impl Core {
             Action::SelectTech(i) => self.select_tech(i as usize),
             Action::ShowTech(i) => {
                 self.select_tech(i as usize);
-                // asked for from the army screen
-                if self.ui.top() == Some(Overlay::Army) {
-                    self.ui.pop();
+                // asked for from the army screen or from the map
+                if self.ui.top() != Some(Overlay::Science) {
+                    if self.ui.top() == Some(Overlay::Army) {
+                        self.ui.pop();
+                    }
                     self.open_panel(Overlay::Science);
                 }
             }

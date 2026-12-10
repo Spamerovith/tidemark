@@ -11,7 +11,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::pack::{WorldPack, NO_COUNTRY};
 use crate::state::MapState;
-use crate::tech::Category;
 pub use crate::tech::{Effect, Tech, TREE};
 
 /// How well conquered people, factories and wells work for the conqueror.
@@ -264,6 +263,10 @@ pub struct Forces {
     pub stance: Stance,
     /// The war has reached the point where the national focus can be taken.
     pub focus_open: bool,
+    /// The war with Russia is over: the second focus can be taken.
+    pub second_open: bool,
+    /// Has nuclear weapons from the start: may build silos without research.
+    pub nuclear_power: bool,
 }
 
 /// Weekly flows, for display and simulation.
@@ -480,7 +483,11 @@ impl Forces {
         !self.has(t)
             && year >= i.year
             && i.parent.map(|p| self.has(p)).unwrap_or(true)
-            && (i.category != Category::Focus || self.focus_open)
+            && match t {
+                Tech::Independence => self.focus_open,
+                Tech::Unbreakable => self.second_open,
+                _ => true,
+            }
     }
 
     /// Put `t` into a free slot.
@@ -570,6 +577,23 @@ impl Forces {
         }
         self.money -= price;
         true
+    }
+
+    /// Buy up to `batches` at once, as far as money, people and the limit
+    /// allow. Returns how many batches were bought.
+    pub fn buy_many(&mut self, u: Unit, batches: u32) -> u32 {
+        let mut n = 0;
+        while n < batches && self.buy(u) {
+            n += 1;
+        }
+        n
+    }
+
+    /// What [`Forces::buy_many`] would get right now: `(units, price)`.
+    pub fn order(&self, u: Unit, batches: u32) -> (f32, f32) {
+        let mut after = self.clone();
+        after.buy_many(u, batches);
+        (after.count(u) - self.count(u), self.money - after.money)
     }
 
     /// Advance the economy by `weeks`. Returns the research just finished.

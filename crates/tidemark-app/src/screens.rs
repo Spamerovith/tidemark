@@ -84,6 +84,12 @@ pub struct Ui {
     /// Army screen: 0 troops, 1 economy.
     pub army_tab: u8,
     pub army_pick: u8,
+    /// How many batches one purchase takes: index into [`crate::army_ui::STEPS`].
+    pub buy_step: u8,
+    /// Province a nuclear strike is armed against.
+    pub strike_armed: Option<u32>,
+    /// Explosions still burning: map point, age in seconds, intercepted.
+    pub blasts: Vec<([f32; 2], f32, bool)>,
 }
 
 impl Ui {
@@ -108,6 +114,9 @@ impl Ui {
             research_pick: None,
             army_tab: 0,
             army_pick: 0,
+            buy_step: 1,
+            strike_armed: None,
+            blasts: Vec::new(),
         }
     }
 
@@ -157,6 +166,8 @@ impl Ui {
                 .or_insert_with(|| Spring::snappy(1.0))
                 .target = 1.0;
         }
+        // backgrounds are not buttons: they must not shrink under a finger
+        let a = a.filter(|a| !matches!(a, Action::Absorb | Action::Backdrop));
         self.pressed = a;
         if let Some(p) = a {
             self.press
@@ -190,6 +201,11 @@ impl Ui {
         for s in self.toggles.values_mut() {
             busy |= s.step(dt);
         }
+        busy |= !self.blasts.is_empty();
+        for b in &mut self.blasts {
+            b.1 += dt;
+        }
+        self.blasts.retain(|b| b.1 < play_ui::BLAST_S);
         if let Some(t) = &mut self.toast {
             t.age += dt;
             busy = true;
@@ -603,6 +619,11 @@ pub fn build_map(ui: &Ui, v: &View) -> El {
                         .on(action)
                         .child(El::text(label, 14.0, 800, ink)),
                 );
+            }
+        }
+        if let Some(play) = &s.play {
+            if let Some(tools) = play_ui::site_buttons(ui, play, p, owner) {
+                card = card.child(tools);
             }
         }
         if s.mode == Mode::Editor {
@@ -1268,7 +1289,7 @@ pub fn build_layers(
         Screen::Map => {
             map_gradients(&mut layers[0], v.size, v.dpr);
             play_ui::draw_strokes(v, &mut layers[0]);
-            if let Some(numbers) = play_ui::war_numbers(v) {
+            if let Some(numbers) = play_ui::war_numbers(ui, v) {
                 // not interactive: its hit areas are thrown away
                 layout::render(
                     &numbers,

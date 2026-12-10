@@ -23,6 +23,13 @@ pub enum Action {
     StartScenario(u8),
     CycleDifficulty,
     CycleSpeed,
+    /// Choose how many batches a purchase takes.
+    BuyStep(u8),
+    /// Build on the selected province.
+    PlaceAirDefence,
+    PlaceSilo,
+    /// Nuclear strike on the selected province (second tap fires).
+    Strike,
     /// Army orders: 0 attack, 1 defend.
     SetStance(u8),
     CycleBrush,

@@ -76,6 +76,9 @@ pub enum Effect {
     Slot,
     /// Ukraine's defence against Russia.
     LastStand,
+    /// Ukraine's defence against anyone.
+    Fortress,
+    UnlockNukes,
 }
 
 /// Names of every technology. The order is stored in saves as bit numbers:
@@ -137,6 +140,8 @@ pub enum Tech {
     ResearchTown,
     ThinkTank,
     Independence,
+    Unbreakable,
+    NuclearWeapons,
 }
 
 pub struct Info {
@@ -288,6 +293,11 @@ pub const TREE: &[Info] = &[
     tech!(Independence, Focus, 0, 1, None, 1900, 30.0, "Борьба за независимость",
         "Вся страна на защите: оборона против России втрое крепче, а её потери огромны.",
         [(LastStand, 1.0)]),
+    tech!(Unbreakable, Focus, 1, 1, None, 1900, 60.0, "Несокрушимая крепость",
+        "Опыт войны: оборона против любой страны мира вдвое крепче, а нападающие несут двойные потери.",
+        [(Fortress, 1.0)]),
+    tech!(NuclearWeapons, Science, 2, 2, None, 1945, 260.0, "Ядерное оружие",
+        "Позволяет строить ядерные шахты и наносить удары.", [(UnlockNukes, 1.0)]),
 ];
 
 impl Tech {

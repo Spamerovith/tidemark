@@ -232,6 +232,8 @@ fn miniature(t: Tech) -> Icon {
         Tech::ResearchTown => Icon::Flask,
         Tech::ThinkTank => Icon::Star,
         Tech::Independence => Icon::Shield,
+        Tech::Unbreakable => Icon::Fort,
+        Tech::NuclearWeapons => Icon::Bomb,
     }
 }
 
@@ -346,10 +348,9 @@ pub fn research_screen(ui: &Ui, v: &View, k: f32) -> El {
         let total = TREE.iter().filter(|t| t.category == *c).count();
         let active = i == tab;
         // the focus is waiting to be taken
-        let urgent = *c == Category::Focus
-            && f.focus_open
-            && !f.has(Tech::Independence)
-            && f.progress(Tech::Independence).is_none();
+        let waiting = |t: Tech| f.can_research(t, year) && f.progress(t).is_none();
+        let urgent =
+            *c == Category::Focus && (waiting(Tech::Independence) || waiting(Tech::Unbreakable));
         root = root.child(
             block(
                 x0 + (i % 4) as f32 * (tab_w + 6.0),
@@ -437,8 +438,11 @@ pub fn research_screen(ui: &Ui, v: &View, k: f32) -> El {
             let i = t.info();
             let st = status(f, t, year);
             let need = match i.parent {
-                _ if i.category == Category::Focus && !f.focus_open => {
+                _ if t == Tech::Independence && !f.focus_open => {
                     tr("science.focus_need").to_string()
+                }
+                _ if t == Tech::Unbreakable && !f.second_open => {
+                    tr("science.focus2_need").to_string()
                 }
                 Some(p) if !f.has(p) => trf("science.needs", &[p.info().name]),
                 _ if year < i.year => trf("science.from_year", &[&i.year.to_string()]),

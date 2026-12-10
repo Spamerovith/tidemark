@@ -2,10 +2,11 @@
 //! research sheets, scenario list, game result and the line under the finger.
 
 use taffy::prelude::*;
-use tidemark_core::military::{Forces, Stance, Unit};
+use tidemark_core::military::{Forces, Stance, Tech, Unit};
 use tidemark_core::rules::{Difficulty, Goal, Outcome, PlayState};
 use tidemark_core::scenario::SCENARIOS;
 use tidemark_core::state::CountryId;
+use tidemark_core::strategic::{Site, SiteKind, AIR_DEFENCE_PRICE, BLAST, SILO_PRICE};
 
 use crate::actions::Action;
 use crate::screens::{backdrop, full, primary_btn, secondary_btn, sheet, title, Ui, View};
@@ -212,6 +213,164 @@ pub fn stance_buttons(ui: &Ui, v: &View) -> Option<El> {
     )
 }
 
+/// How long an explosion stays on screen.
+pub const BLAST_S: f32 = 3.0;
+
+/// Where a map point is on screen, if it is clear of the bars.
+fn on_map(v: &View, at: [f32; 2]) -> Option<(f32, f32)> {
+    let p = v.camera.to_screen(at);
+    let (x, y) = (p[0] / v.dpr, p[1] / v.dpr);
+    let inside = x > -20.0 && y > 130.0 && x < v.size[0] + 20.0 && y < v.size[1] - 110.0;
+    inside.then_some((x, y))
+}
+
+fn site_marker(v: &View, site: &Site, ours: bool) -> Option<El> {
+    let (x, y) = on_map(v, site.at)?;
+    // the two kinds of one province stand side by side
+    let (icon, dx) = match site.kind {
+        SiteKind::AirDefence => (Icon::Missile, -12.0),
+        SiteKind::Silo => (Icon::Atom, 12.0),
+    };
+    let ring = if !ours {
+        ENEMY
+    } else if site.ready_in > 0.0 {
+        theme::TEXT_DIM
+    } else {
+        theme::ACCENT
+    };
+    Some(
+        El::new(Style::default())
+            .abs(Some(y - 11.0), None, None, Some(x + dx - 11.0))
+            .size(22.0, 22.0)
+            .center()
+            .solid([0.04, 0.06, 0.1, 0.88], 11.0)
+            .border(1.5, ring)
+            .child(El::icon(icon, 15.0, 1.8, ring)),
+    )
+}
+
+/// A growing, fading fireball; a small pale puff when it was shot down.
+fn blast(v: &View, at: [f32; 2], age: f32, intercepted: bool) -> Vec<El> {
+    let Some((x, y)) = on_map(v, at) else {
+        return Vec::new();
+    };
+    let t = (age / BLAST_S).clamp(0.0, 1.0);
+    let full = if intercepted {
+        36.0
+    } else {
+        (BLAST * v.camera.zoom / v.dpr * 2.0).clamp(50.0, 320.0)
+    };
+    let fade = 1.0 - t * t;
+    let circle = |size: f32, color: Rgba| {
+        El::new(Style::default())
+            .abs(Some(y - size * 0.5), None, None, Some(x - size * 0.5))
+            .size(size, size)
+            .solid(color, size * 0.5)
+    };
+    let grow = (t * 2.5).min(1.0);
+    if intercepted {
+        return vec![circle(full * grow, [0.8, 0.9, 1.0, 0.8 * fade])];
+    }
+    vec![
+        circle(full * grow, [1.0, 0.35, 0.1, 0.5 * fade]),
+        circle(full * 0.6 * grow, [1.0, 0.65, 0.2, 0.75 * fade]),
+        circle(full * 0.3 * grow, [1.0, 0.97, 0.85, 0.95 * fade]),
+    ]
+}
+
+/// Building on our own region, or striking an enemy one.
+pub fn site_buttons(ui: &Ui, play: &PlayState, province: u32, owner: CountryId) -> Option<El> {
+    let button = |label: String, ready: bool, a: Action| {
+        El::row()
+            .height(40.0)
+            .center()
+            .grow()
+            .solid(theme::BUTTON, 13.0)
+            .border(1.0, theme::BUTTON_BORDER)
+            .on(a)
+            .child(El::text(
+                label,
+                12.0,
+                800,
+                if ready { theme::TEXT } else { theme::TEXT_DIM },
+            ))
+    };
+    let me = play.player;
+    let money_now = play.forces.get(me as usize)?.money;
+    let row = El::row().gap(8.0).style(|s| s.margin.right = length(8.0));
+    if owner == me {
+        let aa = match play.site(province, SiteKind::AirDefence) {
+            Some(_) => button(tr("site.aa_here").to_string(), false, Action::Absorb),
+            None => button(
+                trf("site.aa", &[&money(AIR_DEFENCE_PRICE)]),
+                money_now >= AIR_DEFENCE_PRICE,
+                Action::PlaceAirDefence,
+            ),
+        };
+        let silo = match play.site(province, SiteKind::Silo) {
+            Some(s) if s.ready_in > 0.0 => button(
+                trf("site.silo_wait", &[&format!("{:.0}", s.ready_in.ceil())]),
+                false,
+                Action::Absorb,
+            ),
+            Some(_) => button(tr("site.silo_ready").to_string(), false, Action::Absorb),
+            None if !play.may_build_silos(me) => button(
+                tr("site.silo_locked").to_string(),
+                true,
+                Action::ShowTech(Tech::NuclearWeapons as u8),
+            ),
+            None => button(
+                trf("site.silo", &[&money(SILO_PRICE)]),
+                money_now >= SILO_PRICE,
+                Action::PlaceSilo,
+            ),
+        };
+        return Some(row.child(aa).child(silo));
+    }
+    if !play.at_war(me, owner) || play.sites_of(me, SiteKind::Silo) == 0 {
+        return None;
+    }
+    let loaded = play.loaded_silos(me);
+    let armed = ui.strike_armed == Some(province);
+    let label = if loaded == 0 {
+        tr("nuke.reloading").to_string()
+    } else if armed {
+        tr("nuke.fire").to_string()
+    } else {
+        trf("nuke.button", &[&loaded.to_string()])
+    };
+    let hot = loaded > 0;
+    Some(
+        row.child(
+            El::row()
+                .height(44.0)
+                .center()
+                .grow()
+                .solid(
+                    if armed {
+                        [1.0, 0.75, 0.2, 1.0]
+                    } else if hot {
+                        theme::DANGER
+                    } else {
+                        theme::BUTTON
+                    },
+                    14.0,
+                )
+                .on(Action::Strike)
+                .child(El::text(
+                    label,
+                    14.0,
+                    800,
+                    if hot {
+                        [0.16, 0.03, 0.02, 1.0]
+                    } else {
+                        theme::TEXT_DIM
+                    },
+                )),
+        ),
+    )
+}
+
 /// A number written across the map, centred on a map point.
 fn map_number(v: &View, at: [f32; 2], dy: f32, text: String, size: f32, color: Rgba) -> Option<El> {
     let p = v.camera.to_screen(at);
@@ -229,10 +388,24 @@ fn map_number(v: &View, at: [f32; 2], dy: f32, text: String, size: f32, color: R
 }
 
 /// Army sizes of the warring sides and encircled pockets, over the map.
-pub fn war_numbers(v: &View) -> Option<El> {
+pub fn war_numbers(ui: &Ui, v: &View) -> Option<El> {
     let s = v.session?;
     let play: &PlayState = s.play.as_ref()?;
     let mut root = full(v.size);
+    for site in &play.sites {
+        // from far away only our own are worth the clutter
+        if site.owner != play.player && v.camera.zoom / v.dpr < 9.0 {
+            continue;
+        }
+        if let Some(m) = site_marker(v, site, site.owner == play.player) {
+            root = root.child(m);
+        }
+    }
+    for &(at, age, intercepted) in &ui.blasts {
+        for e in blast(v, at, age, intercepted) {
+            root = root.child(e);
+        }
+    }
     let enemies = play.enemies(play.player);
     let sides: Vec<CountryId> = std::iter::once(play.player)
         .chain(enemies.iter().copied())

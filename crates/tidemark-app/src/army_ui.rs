@@ -16,6 +16,8 @@ use crate::ui::{theme, Rgba};
 
 const ENEMY: Rgba = [1.0, 0.62, 0.55, 1.0];
 const CARD_H: f32 = 106.0;
+/// How many batches one purchase can take; the last is "everything".
+pub const STEPS: [u32; 4] = [1, 10, 100, u32::MAX];
 
 /// One thing that can be bought or built.
 struct Item {
@@ -247,6 +249,34 @@ fn summary(v: &View, play: &PlayState, f: &Forces) -> Vec<(String, f32, Rgba)> {
     lines
 }
 
+/// Buttons choosing how much to buy: +10, +100, +1000 or all.
+fn steps(chosen: u8, u: Unit, width: f32) -> El {
+    let w = (width - 18.0) / 4.0;
+    let mut row = El::row().height(36.0).gap(6.0);
+    for (i, &n) in STEPS.iter().enumerate() {
+        let label = if n == u32::MAX {
+            tr("army.all").to_string()
+        } else {
+            format!("+{}", short(u.batch() * n as f32))
+        };
+        let on = chosen as usize == i;
+        row = row.child(
+            El::row()
+                .size(w, 36.0)
+                .center()
+                .solid(if on { GOLD } else { theme::BUTTON }, 10.0)
+                .on(Action::BuyStep(i as u8))
+                .child(El::text(
+                    label,
+                    13.0,
+                    800,
+                    if on { theme::ACCENT_INK } else { theme::TEXT },
+                )),
+        );
+    }
+    row
+}
+
 pub fn army_screen(ui: &Ui, v: &View, k: f32) -> El {
     let top = ui.insets[0] + 8.0;
     let bottom = ui.insets[2] + 10.0;
@@ -383,8 +413,19 @@ pub fn army_screen(ui: &Ui, v: &View, k: f32) -> El {
     }
 
     // details of the chosen card
+    let mut items = items;
+    // units are bought in a size the player chooses
+    let unit = (ui.army_tab != 1)
+        .then(|| UNITS[pick])
+        .filter(|u| u.requires().is_none_or(|t| f.has(t)));
+    if let Some(u) = unit {
+        let (amount, price) = f.order(u, STEPS[ui.buy_step as usize % 4]);
+        if amount > 0.0 {
+            items[pick].button = trf("army.buy", &[&short(amount), &money(price)]);
+        }
+    }
     let item = &items[pick];
-    let detail_h = 138.0;
+    let detail_h = if unit.is_some() { 180.0 } else { 138.0 };
     let detail = block(x0, v.size[1] - bottom - detail_h, inner, detail_h)
         .style(|s| {
             s.flex_direction = FlexDirection::Column;
@@ -408,6 +449,7 @@ pub fn army_screen(ui: &Ui, v: &View, k: f32) -> El {
                 .width(inner - 28.0)
                 .height(32.0),
         )
+        .children(unit.map(|u| steps(ui.buy_step, u, inner - 28.0)))
         .child(
             El::row()
                 .height(40.0)

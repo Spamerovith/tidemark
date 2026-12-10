@@ -6,11 +6,12 @@ use tidemark_core::geom::P2;
 use tidemark_core::military::{Stance, Tech, BUILDINGS, UNITS};
 use tidemark_core::pack::{WorldPack, NO_COUNTRY, NO_PROVINCE};
 use tidemark_core::palette;
-use tidemark_core::rules::{AttackError, Event, Goal, Outcome, MAX_PROVINCES};
+use tidemark_core::rules::{AttackError, Event, Goal, Outcome, Tick, MAX_PROVINCES};
 use tidemark_core::save::SaveGame;
 use tidemark_core::scenario;
 use tidemark_core::split::{self, Cut, Stroke};
 use tidemark_core::state::{Changed, CountryState, Edit, MapState};
+use tidemark_core::strategic::{SiteError, SiteKind, StrikeError};
 use tidemark_core::tech::CATEGORIES;
 use tidemark_core::LANDING_WEEKS;
 
@@ -303,6 +304,24 @@ impl Core {
                 Event::OffensiveFailed { attacker, .. } if attacker == player => {
                     news = Some(tr("war.failed").to_string());
                 }
+                Event::Nuked {
+                    by,
+                    on,
+                    at,
+                    intercepted,
+                } => {
+                    self.ui.blasts.push((at, 0.0, intercepted));
+                    if on == player {
+                        news = Some(if intercepted {
+                            trf("nuke.we_stopped", &[&name(by)])
+                        } else {
+                            trf("nuke.on_us", &[&name(by)])
+                        });
+                        alarm = true;
+                    } else {
+                        news.get_or_insert(trf("nuke.elsewhere", &[&name(by), &name(on)]));
+                    }
+                }
                 Event::FocusOpened { country } if country == player => {
                     news = Some(tr("war.focus_open").to_string());
                     alarm = true;
@@ -489,13 +508,73 @@ impl Core {
         let Some(&unit) = UNITS.get(index) else {
             return;
         };
+        let batches = crate::army_ui::STEPS[self.ui.buy_step as usize % 4];
         let Some(s) = &mut self.session else { return };
         let Some(play) = &mut s.play else { return };
-        if play.buy(unit) {
+        let player = play.player as usize;
+        let bought = play
+            .forces
+            .get_mut(player)
+            .map_or(0, |f| f.buy_many(unit, batches));
+        if bought > 0 {
             s.dirty = true;
         } else {
             self.ui.toast(tr("army.cannot"));
         }
+    }
+
+    /// Put an air defence or a silo on the selected province.
+    pub fn place_site(&mut self, kind: SiteKind) {
+        let Some(s) = &mut self.session else { return };
+        let Some(province) = s.selected else { return };
+        let Some(play) = &mut s.play else { return };
+        let player = play.player;
+        let news = match play.build_site(&self.world.pack, &s.state, player, kind, province) {
+            Ok(()) => {
+                s.dirty = true;
+                match kind {
+                    SiteKind::AirDefence => "site.aa_built",
+                    SiteKind::Silo => "site.silo_built",
+                }
+            }
+            Err(SiteError::NotYours) => "site.not_yours",
+            Err(SiteError::Occupied) => "site.occupied",
+            Err(SiteError::Limit) => "site.limit",
+            Err(SiteError::Money) => "site.money",
+            Err(SiteError::NeedsScience) => "site.science",
+        };
+        self.ui.toast(tr(news));
+    }
+
+    /// The first tap arms the launch, the second one fires.
+    pub fn strike_selected(&mut self) {
+        let Some(s) = &mut self.session else { return };
+        let Some(province) = s.selected else { return };
+        let Some(play) = &mut s.play else { return };
+        if self.ui.strike_armed != Some(province) {
+            self.ui.strike_armed = Some(province);
+            self.ui.toast(tr("nuke.confirm"));
+            return;
+        }
+        self.ui.strike_armed = None;
+        let player = play.player;
+        let mut tick = Tick::default();
+        let news = match play.strike(&self.world.pack, &s.state, player, province, &mut tick) {
+            Ok(hit) => {
+                s.dirty = true;
+                let at = self.world.pack.provinces[province as usize].label;
+                self.ui.blasts.push((at, 0.0, !hit));
+                if hit {
+                    "nuke.hit"
+                } else {
+                    "nuke.stopped"
+                }
+            }
+            Err(StrikeError::NotAtWar) => "nuke.not_at_war",
+            Err(StrikeError::NoSilo) => "nuke.no_silo",
+        };
+        self.ui.toast(tr(news));
+        self.sound(Sound::Alarm);
     }
 
     /// Start or cancel research.

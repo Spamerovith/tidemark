@@ -40,8 +40,15 @@ const LAST_STAND: f32 = 3.2;
 const LAST_STAND_ODDS: f32 = 2.0;
 /// How many more soldiers the attacker loses against it, and the share of the
 /// usual losses the defender takes.
-const LAST_STAND_LOSSES: f32 = 4.0;
+const LAST_STAND_LOSSES: f32 = 4.6;
 const LAST_STAND_SAVED: f32 = 0.45;
+/// Defence of Ukraine's second focus against anyone, what its attackers
+/// lose, and what it loses itself.
+const FORTRESS: f32 = 2.2;
+const FORTRESS_LOSSES: f32 = 2.0;
+const FORTRESS_SAVED: f32 = 0.65;
+/// A front under the defender's air defence moves this much slower.
+const UNDER_AA: f32 = 0.75;
 /// A country that has lost land can no longer call up new people.
 pub(crate) const WHOLE: f32 = 0.97;
 /// A wide front gains more in total than a narrow one, up to this factor.
@@ -131,14 +138,18 @@ impl PlayState {
             return 1.0;
         }
         let f = &self.forces[c as usize];
-        // the focus already is a defence: it does not stack with digging in
-        let dug = if self.last_stand(c, foe) {
-            self.resolve(c, foe)
-        } else if f.stance == Stance::Defend {
+        // the defences do not stack: the strongest one counts
+        let mut dug: f32 = if f.stance == Stance::Defend {
             DUG_IN
         } else {
             1.0
         };
+        if self.last_stand(c, foe) {
+            dug = dug.max(self.resolve(c, foe));
+        }
+        if f.has(Tech::Unbreakable) {
+            dug = dug.max(FORTRESS);
+        }
         let wall = DEFENCE * (1.0 + f.bonus(Effect::Defence)) * dug;
         self.committed(c, foe) * wall
     }
@@ -187,27 +198,34 @@ impl PlayState {
             return;
         };
         self.rivals = Some((ukr, rus));
-        let losing = self.at_war(ukr, rus)
-            && self.ground(pack, state, rus, ukr) > self.ground(pack, state, ukr, rus);
+        let fighting = self.at_war(ukr, rus);
+        self.fought |= fighting;
+        let over = self.fought && !fighting;
+        let losing =
+            fighting && self.ground(pack, state, rus, ukr) > self.ground(pack, state, ukr, rus);
         let year = self.year();
         let player = self.player;
         let Some(f) = self.forces.get_mut(ukr as usize) else {
             return;
         };
-        let news = losing && !f.focus_open && !f.has(Tech::Independence);
+        let news = losing && !f.focus_open && !f.has(Tech::Independence)
+            || over && !f.second_open && !f.has(Tech::Unbreakable);
         f.focus_open = losing;
+        f.second_open = over;
         if news {
             tick.events.push(Event::FocusOpened { country: ukr });
         }
-        if ukr != player
-            && f.can_research(Tech::Independence, year)
-            && f.progress(Tech::Independence).is_none()
-        {
-            // whatever else was being studied can wait
-            if f.projects.len() >= f.slots() {
-                f.projects.pop();
+        if ukr == player {
+            return;
+        }
+        for focus in [Tech::Independence, Tech::Unbreakable] {
+            if f.can_research(focus, year) && f.progress(focus).is_none() {
+                // whatever else was being studied can wait
+                if f.projects.len() >= f.slots() {
+                    f.projects.pop();
+                }
+                f.start_research(focus, year);
             }
-            f.start_research(Tech::Independence, year);
         }
     }
 
@@ -372,7 +390,9 @@ impl PlayState {
             let total = speed * weeks * (reach.len() as f32).sqrt().min(WIDTH_BONUS);
             let sum: f32 = weights.iter().sum();
             for ((p, from), weight) in reach.into_iter().zip(weights) {
-                let share = total * weight / sum;
+                // aircraft cannot help where the enemy's air defence stands
+                let covered = self.shielded(def, pack.provinces[p as usize].label);
+                let share = total * weight / sum * if covered { UNDER_AA } else { 1.0 };
                 let capital =
                     def != NO_COUNTRY && province_contains(pack, p, self.capitals[def as usize]);
                 let need = (pack.provinces[p as usize].area_km2 + 1500.0)
@@ -466,6 +486,8 @@ impl PlayState {
             let toll = |me: CountryId, foe: CountryId| {
                 let mut k = if self.last_stand(me, foe) {
                     LAST_STAND_SAVED
+                } else if self.forces[me as usize].has(Tech::Unbreakable) {
+                    FORTRESS_SAVED
                 } else if self.forces[me as usize].stance == Stance::Defend {
                     DUG_IN_LOSSES
                 } else {
@@ -475,6 +497,10 @@ impl PlayState {
                     // as bloody as the defence is strong
                     let full = (self.resolve(foe, me) - 1.0) / (LAST_STAND - 1.0);
                     k *= 1.0 + (LAST_STAND_LOSSES - 1.0) * full;
+                } else if self.forces[foe as usize].has(Tech::Unbreakable)
+                    && advancing.contains(&(me, foe))
+                {
+                    k *= FORTRESS_LOSSES;
                 }
                 k
             };
