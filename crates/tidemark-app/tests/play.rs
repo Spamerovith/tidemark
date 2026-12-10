@@ -245,7 +245,8 @@ fn full_game_flow() {
         .iter()
         .position(|r| r.name == "Вторая партия")
         .unwrap() as u16;
-    h.action(Action::LoadSave(i));
+    // compared before the game gets a chance to move on
+    h.core.action(Action::LoadSave(i));
     assert_eq!(h.core.session.as_ref().expect("loads").state.owners, owners);
     h.action(Action::Pause);
     h.action(Action::OpenSaves);
