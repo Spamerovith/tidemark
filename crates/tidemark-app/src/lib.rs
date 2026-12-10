@@ -13,6 +13,7 @@ pub mod actions;
 pub mod anim;
 pub mod app;
 pub mod app_play;
+pub mod army_ui;
 pub mod camera;
 pub mod game;
 pub mod gpu;

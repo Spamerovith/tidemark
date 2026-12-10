@@ -379,7 +379,19 @@ impl Core {
             Action::Research(i) => self.research(i as usize),
             Action::ResearchTab(i) => self.ui.research_tab = i,
             Action::SelectTech(i) => self.select_tech(i as usize),
-            Action::ArmyTab(i) => self.ui.army_tab = i,
+            Action::ShowTech(i) => {
+                self.select_tech(i as usize);
+                // asked for from the army screen
+                if self.ui.top() == Some(Overlay::Army) {
+                    self.ui.pop();
+                    self.open_panel(Overlay::Science);
+                }
+            }
+            Action::ArmyTab(i) => {
+                self.ui.army_tab = i;
+                self.ui.army_pick = 0;
+            }
+            Action::ArmyPick(i) => self.ui.army_pick = i,
             Action::Build(i) => self.build(i as usize),
             Action::NewCountry => self.new_country(),
             Action::CycleColor => self.cycle_color(),

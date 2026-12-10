@@ -3,7 +3,7 @@
 
 use taffy::prelude::*;
 use tidemark_core::military::{Forces, Tech, TREE};
-use tidemark_core::tech::{Category, Info, CATEGORIES};
+use tidemark_core::tech::{Category, Effect, Info, CATEGORIES};
 
 use crate::actions::Action;
 use crate::screens::{full, Ui, View};
@@ -12,13 +12,13 @@ use crate::ui::icons::Icon;
 use crate::ui::layout::El;
 use crate::ui::{theme, Rgba};
 
-const BACK: Rgba = [0.035, 0.055, 0.098, 0.985];
-const CARD: Rgba = [0.085, 0.12, 0.19, 1.0];
+pub(crate) const BACK: Rgba = [0.035, 0.055, 0.098, 0.985];
+pub(crate) const CARD: Rgba = [0.085, 0.12, 0.19, 1.0];
 const CARD_DONE: Rgba = [0.08, 0.27, 0.25, 1.0];
-const CARD_LOCKED: Rgba = [0.058, 0.082, 0.13, 1.0];
+pub(crate) const CARD_LOCKED: Rgba = [0.058, 0.082, 0.13, 1.0];
 const LINE: Rgba = [1.0, 1.0, 1.0, 0.22];
-const SOFT: Rgba = [0.74, 0.80, 0.89, 1.0];
-const GOLD: Rgba = [0.96, 0.78, 0.38, 1.0];
+pub(crate) const SOFT: Rgba = [0.74, 0.80, 0.89, 1.0];
+pub(crate) const GOLD: Rgba = [0.96, 0.78, 0.38, 1.0];
 
 #[derive(Clone, Copy, PartialEq)]
 enum Status {
@@ -46,13 +46,13 @@ fn weeks_left(f: &Forces, t: Tech) -> u32 {
     (left / f.research_rate()).ceil().max(1.0) as u32
 }
 
-fn block(x: f32, y: f32, w: f32, h: f32) -> El {
+pub(crate) fn block(x: f32, y: f32, w: f32, h: f32) -> El {
     El::new(Style::default())
         .abs(Some(y), None, None, Some(x))
         .size(w, h)
 }
 
-fn progress_bar(w: f32, share: f32, color: Rgba) -> El {
+pub(crate) fn progress_bar(w: f32, share: f32, color: Rgba) -> El {
     El::row()
         .size(w, 4.0)
         .solid([1.0, 1.0, 1.0, 0.14], 2.0)
@@ -93,6 +93,27 @@ fn slot(f: &Forces, index: usize, w: f32) -> El {
             .border(1.0, GOLD)
             .child(El::text(tr("science.free_slot"), 12.0, 800, GOLD)),
     }
+}
+
+/// The first research not yet done that gives another slot.
+fn next_slot_tech(f: &Forces) -> Option<Tech> {
+    TREE.iter()
+        .filter(|i| i.effects.iter().any(|e| e.0 == Effect::Slot))
+        .map(|i| i.tech)
+        .find(|&t| !f.has(t))
+}
+
+fn add_slot(t: Tech, w: f32) -> El {
+    El::col()
+        .width(w)
+        .height(46.0)
+        .center()
+        .gap(1.0)
+        .solid(CARD_LOCKED, 12.0)
+        .border(1.0, theme::BUTTON_BORDER)
+        .on(Action::ShowTech(t as u8))
+        .child(El::text(tr("science.add_slot"), 12.0, 800, theme::TEXT))
+        .child(El::text(t.info().name, 9.0, 700, SOFT))
 }
 
 fn node(f: &Forces, info: &Info, year: u32, chosen: bool, x: f32, y: f32, w: f32) -> El {
@@ -208,6 +229,8 @@ fn miniature(t: Tech) -> Icon {
         Tech::TechParks => Icon::Chip,
         Tech::NewWells => Icon::Derrick,
         Tech::ShaleOil => Icon::Derrick,
+        Tech::ResearchTown => Icon::Flask,
+        Tech::ThinkTank => Icon::Star,
     }
 }
 
@@ -286,15 +309,22 @@ pub fn research_screen(ui: &Ui, v: &View, k: f32) -> El {
                 .child(El::icon(Icon::Close, 20.0, 2.0, theme::TEXT)),
         );
 
-    // slots, two per row
+    // slots, and one more cell that leads to the research which adds the next
     let mut y = top + 52.0;
-    let slot_w = (inner - 8.0) * 0.5;
-    for i in 0..f.slots() {
-        let sx = x0 + (i % 2) as f32 * (slot_w + 8.0);
-        let sy = y + (i / 2) as f32 * 52.0;
-        root = root.child(block(sx, sy, slot_w, 46.0).child(slot(f, i, slot_w)));
+    let next = next_slot_tech(f);
+    let cells = f.slots() + next.is_some() as usize;
+    let per_row = if cells > 4 { 3 } else { 2 };
+    let slot_w = (inner - 8.0 * (per_row - 1) as f32) / per_row as f32;
+    for i in 0..cells {
+        let sx = x0 + (i % per_row) as f32 * (slot_w + 8.0);
+        let sy = y + (i / per_row) as f32 * 52.0;
+        let cell = match next {
+            Some(t) if i == f.slots() => add_slot(t, slot_w),
+            _ => slot(f, i, slot_w),
+        };
+        root = root.child(block(sx, sy, slot_w, 46.0).child(cell));
     }
-    y += f.slots().div_ceil(2) as f32 * 52.0 + 4.0;
+    y += cells.div_ceil(per_row) as f32 * 52.0 + 4.0;
 
     // branch tabs, four per row
     let tab = (ui.research_tab as usize).min(CATEGORIES.len() - 1);

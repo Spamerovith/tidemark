@@ -9,6 +9,7 @@ use tidemark_core::pack::NO_COUNTRY;
 use crate::actions::Action;
 use crate::anim::{Spring, Tween};
 use crate::app_play::Drawing;
+use crate::army_ui;
 use crate::camera::Camera;
 use crate::game::{Mode, Session, Settings, Tool, World};
 use crate::play_ui;
@@ -82,6 +83,7 @@ pub struct Ui {
     pub research_pick: Option<Tech>,
     /// Army screen: 0 troops, 1 economy.
     pub army_tab: u8,
+    pub army_pick: u8,
 }
 
 impl Ui {
@@ -105,6 +107,7 @@ impl Ui {
             research_tab: 0,
             research_pick: None,
             army_tab: 0,
+            army_pick: 0,
         }
     }
 
@@ -879,7 +882,7 @@ pub fn build_overlay(ui: &Ui, v: &View, o: Overlay) -> El {
             root = play_ui::outcome_sheet(ui, v, k);
         }
         Overlay::Army => {
-            root = play_ui::army_sheet(ui, v, k);
+            root = army_ui::army_screen(ui, v, k);
         }
         Overlay::Science => {
             root = research_ui::research_screen(ui, v, k);

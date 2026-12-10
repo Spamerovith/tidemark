@@ -128,6 +128,8 @@ pub enum Tech {
     TechParks,
     NewWells,
     ShaleOil,
+    ResearchTown,
+    ThinkTank,
 }
 
 pub struct Info {
@@ -251,9 +253,9 @@ pub const TREE: &[Info] = &[
     tech!(ArtificialIntelligence, Science, 2, 0, Some(Tech::Computers), 2018, 240.0, "Искусственный интеллект",
         "Исследования на 30% быстрее.", [(Research, 0.3)]),
     tech!(Institute, Science, 0, 1, None, 1900, 90.0, "Военный институт",
-        "Ещё один слот исследований.", [(Slot, 1.0)]),
+        "Ещё одна ячейка исследований.", [(Slot, 1.0)]),
     tech!(Academy, Science, 1, 1, Some(Tech::Institute), 1945, 200.0, "Академия наук",
-        "Ещё один слот исследований.", [(Slot, 1.0)]),
+        "Ещё одна ячейка исследований.", [(Slot, 1.0)]),
     tech!(Cyber, Science, 1, 2, Some(Tech::Satellites), 2000, 180.0, "Кибервойска",
         "Взлом связи врага: вся армия на 10% сильнее.", [(All, 0.1)]),
     tech!(Reforms, Economy, 0, 1, None, 1900, 60.0, "Реформы",
@@ -272,6 +274,10 @@ pub const TREE: &[Info] = &[
         "Топлива на 20% больше.", [(FuelIncome, 0.2)]),
     tech!(ShaleOil, Industry, 1, 0, Some(Tech::NewWells), 1990, 130.0, "Сланцевая нефть",
         "Топлива ещё на 20% больше.", [(FuelIncome, 0.2)]),
+    tech!(ResearchTown, Science, 2, 1, Some(Tech::Academy), 1950, 280.0, "Наукоград",
+        "Ещё одна ячейка исследований.", [(Slot, 1.0)]),
+    tech!(ThinkTank, Science, 3, 1, Some(Tech::ResearchTown), 2000, 360.0, "Мозговой центр",
+        "Ещё одна ячейка исследований.", [(Slot, 1.0)]),
 ];
 
 impl Tech {

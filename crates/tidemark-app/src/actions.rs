@@ -35,7 +35,11 @@ pub enum Action {
     Research(u8),
     ResearchTab(u8),
     SelectTech(u8),
+    /// Open the branch of a technology and choose it.
+    ShowTech(u8),
     ArmyTab(u8),
+    /// Choose a card on the army screen.
+    ArmyPick(u8),
     Build(u8),
     // editor
     NewCountry,
