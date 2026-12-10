@@ -38,7 +38,18 @@ pub enum Overlay {
     Outcome,
     Army,
     Science,
+    /// The list of saved games.
+    Saves,
 }
+
+/// Text of one line of the load list.
+pub struct SaveRow {
+    pub file: String,
+    pub name: String,
+    pub detail: String,
+}
+
+const SAVES_PER_PAGE: usize = 5;
 
 pub struct Toast {
     pub text: String,
@@ -62,6 +73,10 @@ pub struct Ui {
     pub insets: [f32; 4],
     /// "Continue" line for the menu (None = no save).
     pub continue_line: Option<String>,
+    /// Saves shown by the load list, its page and the row about to be deleted.
+    pub saves: Vec<SaveRow>,
+    pub saves_page: u16,
+    pub delete_armed: Option<u16>,
     /// Open branch of the research screen and the chosen technology.
     pub research_tab: u8,
     pub research_pick: Option<Tech>,
@@ -84,6 +99,9 @@ impl Ui {
             toast: None,
             insets: [0.0; 4],
             continue_line: None,
+            saves: Vec::new(),
+            saves_page: 0,
+            delete_armed: None,
             research_tab: 0,
             research_pick: None,
             army_tab: 0,
@@ -279,11 +297,10 @@ pub fn build_menu(ui: &Ui, v: &View) -> El {
         )
         .child(round_btn(Icon::Sliders, 48.0, Action::OpenSettings));
     let cont = match &ui.continue_line {
-        Some(l) => El::text(trf("menu.continue", &[l]), 12.0, 600, theme::TEXT_DIM)
-            .centered_text()
-            .on(Action::Continue),
-        None => El::text(tr("menu.no_save"), 12.0, 600, theme::TEXT_DIM).centered_text(),
+        Some(l) => l.clone(),
+        None => tr("menu.no_save").to_string(),
     };
+    let cont = El::text(cont, 12.0, 600, theme::TEXT_DIM).centered_text();
     let slide = (1.0 - ui.screen_in.eased()) * 24.0;
     let panel = El::col()
         .abs(None, None, Some(b + 30.0 - slide), Some(left))
@@ -300,6 +317,16 @@ pub fn build_menu(ui: &Ui, v: &View) -> El {
                     secondary_btn(Icon::Flag, tr("menu.scenarios"), 58.0, Action::Scenarios).grow(),
                 ),
         )
+        .children(if ui.continue_line.is_some() {
+            vec![El::row()
+                .gap(12.0)
+                .child(
+                    secondary_btn(Icon::Play, tr("menu.continue"), 58.0, Action::Continue).grow(),
+                )
+                .child(secondary_btn(Icon::Save, tr("menu.load"), 58.0, Action::OpenSaves).grow())]
+        } else {
+            vec![]
+        })
         .child(cont.style(|s| s.padding.top = length(2.0)));
     full(v.size).child(top_row).child(panel)
 }
@@ -683,6 +710,88 @@ pub(crate) fn title(t: &str) -> El {
         .style(|s| s.margin.bottom = length(4.0))
 }
 
+fn saves_sheet(ui: &Ui, v: &View, k: f32) -> El {
+    let (sh, left, _) = sheet(v.size, 400.0, k);
+    let mut sh = sh.child(title(tr("saves.title")));
+    if ui.saves.is_empty() {
+        sh = sh.child(El::text(tr("menu.no_save"), 13.0, 600, theme::TEXT_DIM).centered_text());
+    }
+    let pages = ui.saves.len().div_ceil(SAVES_PER_PAGE).max(1);
+    let page = (ui.saves_page as usize).min(pages - 1);
+    let first = page * SAVES_PER_PAGE;
+    for (i, row) in ui.saves.iter().enumerate().skip(first).take(SAVES_PER_PAGE) {
+        let i = i as u16;
+        let armed = ui.delete_armed == Some(i);
+        sh = sh.child(
+            El::row()
+                .gap(8.0)
+                .child(
+                    El::col()
+                        .pad(9.0, 14.0, 9.0, 14.0)
+                        .gap(2.0)
+                        .solid(theme::BUTTON, 16.0)
+                        .border(1.0, theme::BUTTON_BORDER)
+                        .on(Action::LoadSave(i))
+                        .grow()
+                        .child(El::text(&row.name, 14.0, 800, theme::TEXT))
+                        .child(El::text(&row.detail, 11.0, 600, theme::TEXT_DIM)),
+                )
+                .child(
+                    El::new(Style::default())
+                        .size(48.0, 48.0)
+                        .center()
+                        .solid(theme::BUTTON, 16.0)
+                        .border(1.0, theme::BUTTON_BORDER)
+                        .on(Action::DeleteSave(i))
+                        .child(El::icon(
+                            if armed { Icon::Check } else { Icon::Close },
+                            20.0,
+                            1.8,
+                            if armed {
+                                theme::ACCENT
+                            } else {
+                                theme::TEXT_DIM
+                            },
+                        )),
+                ),
+        );
+    }
+    if pages > 1 {
+        sh = sh.child(
+            El::row()
+                .gap(12.0)
+                .child(
+                    secondary_btn(
+                        Icon::ChevronLeft,
+                        tr("saves.newer"),
+                        44.0,
+                        Action::SavesPage(page.saturating_sub(1) as u16),
+                    )
+                    .grow(),
+                )
+                .child(
+                    secondary_btn(
+                        Icon::Chevron,
+                        tr("saves.older"),
+                        44.0,
+                        Action::SavesPage((page + 1).min(pages - 1) as u16),
+                    )
+                    .grow(),
+                ),
+        );
+    }
+    sh = sh.child(primary_btn(
+        Icon::Close,
+        tr("settings.close"),
+        48.0,
+        Action::CloseSaves,
+    ));
+    let top = ui.insets[0] + 16.0 + (1.0 - k) * 20.0;
+    full(v.size)
+        .child(backdrop(v.size, k))
+        .child(sh.abs(Some(top), None, None, Some(left)))
+}
+
 fn switch(ui: &Ui, a: Action, on: bool) -> El {
     let t = ui.toggle_value(a, on);
     let mix = |x: f32, y: f32| x + (y - x) * t;
@@ -727,6 +836,9 @@ pub fn build_overlay(ui: &Ui, v: &View, o: Overlay) -> El {
         Overlay::Scenarios => {
             root = play_ui::scenarios_sheet(ui, v, k);
         }
+        Overlay::Saves => {
+            root = saves_sheet(ui, v, k);
+        }
         Overlay::Outcome => {
             root = play_ui::outcome_sheet(ui, v, k);
         }
@@ -751,6 +863,12 @@ pub fn build_overlay(ui: &Ui, v: &View, o: Overlay) -> El {
                     tr("pause.save"),
                     52.0,
                     Action::Save,
+                ))
+                .child(secondary_btn(
+                    Icon::Download,
+                    tr("menu.load"),
+                    52.0,
+                    Action::OpenSaves,
                 ))
                 .child(secondary_btn(
                     Icon::Sliders,

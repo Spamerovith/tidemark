@@ -313,6 +313,73 @@ pub fn read_save(mode: Mode) -> Option<Result<SaveGame, String>> {
     Some(SaveGame::from_json(&s).map_err(|e| e.to_string()))
 }
 
+/// Folder of the saves the player named.
+const SAVE_DIR: &str = "saves";
+
+/// One line of the load list.
+#[derive(Clone, Debug)]
+pub struct SaveEntry {
+    /// Path relative to the user directory.
+    pub file: String,
+    pub game: SaveGame,
+}
+
+/// Every save on disk: autosaves and named ones, newest first.
+pub fn list_saves() -> Vec<SaveEntry> {
+    let mut files: Vec<String> = [Mode::Play, Mode::Editor]
+        .into_iter()
+        .map(|m| m.slot().to_string())
+        .collect();
+    if let Ok(dir) = std::fs::read_dir(platform::user_file(SAVE_DIR)) {
+        files.extend(dir.filter_map(|e| {
+            let name = e.ok()?.file_name().into_string().ok()?;
+            name.ends_with(".json")
+                .then(|| format!("{SAVE_DIR}/{name}"))
+        }));
+    }
+    let mut out: Vec<SaveEntry> = files
+        .into_iter()
+        .filter_map(|file| {
+            let s = std::fs::read_to_string(platform::user_file(&file)).ok()?;
+            let game = SaveGame::from_json(&s).ok()?;
+            Some(SaveEntry { file, game })
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        b.game
+            .saved_at
+            .cmp(&a.game.saved_at)
+            .then_with(|| b.file.cmp(&a.file))
+    });
+    out
+}
+
+/// Store a save under the player's name. The same name overwrites.
+pub fn write_named(g: &SaveGame) -> Result<(), String> {
+    let old = list_saves()
+        .into_iter()
+        .find(|e| e.file.starts_with(SAVE_DIR) && e.game.title == g.title);
+    let file = match old {
+        Some(e) => e.file,
+        None => {
+            let mut n = 0;
+            loop {
+                let file = format!("{SAVE_DIR}/{}-{n}.json", g.saved_at);
+                if !platform::user_file(&file).exists() {
+                    break file;
+                }
+                n += 1;
+            }
+        }
+    };
+    platform::write_atomic(&platform::user_file(&file), g.to_json().as_bytes())
+        .map_err(|e| e.to_string())
+}
+
+pub fn delete_save(file: &str) -> Result<(), String> {
+    std::fs::remove_file(platform::user_file(file)).map_err(|e| e.to_string())
+}
+
 /// The most recently written save among both slots.
 pub fn latest_save() -> Option<SaveGame> {
     [Mode::Editor, Mode::Play]

@@ -26,8 +26,11 @@ struct View {
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var prov_color: texture_2d<f32>;
 @group(0) @binding(2) var prov_owner: texture_2d<u32>;
-// a front moving through a province: direction xy, position z, colour + 1 in w
+// a front inside a province: x row in front_segments, y how far it has got,
+// z attacker colour + 1, w number of segments (0 = no front)
 @group(0) @binding(3) var prov_front: texture_2d<f32>;
+// the borders the fronts started at: x1, y1, x2, y2
+@group(0) @binding(4) var front_segments: texture_2d<f32>;
 
 const TEX_W: u32 = 2048u;
 const NONE: u32 = 0xffffffffu;
@@ -73,13 +76,24 @@ fn fs_fill(in: FillOut) -> @location(0) vec4<f32> {
         return in.color;
     }
     let p = in.map;
-    // an uneven edge, like a real front line
-    let wobble = sin(p.x * 9.0 + p.y * 4.0) * 0.09 + sin(p.y * 15.0 - p.x * 7.0) * 0.055
-        + sin(p.x * 31.0 + p.y * 23.0) * 0.022;
-    let d = dot(p, in.front.xy) + wobble - in.front.z;
+    // distance to the nearest border the attack comes from
+    let row = i32(in.front.x + 0.5);
+    let count = i32(in.front.w + 0.5);
+    var near = 1.0e9;
+    for (var i = 0; i < count; i++) {
+        let s = textureLoad(front_segments, vec2<i32>(i, row), 0);
+        let ab = s.zw - s.xy;
+        let t = clamp(dot(p - s.xy, ab) / max(dot(ab, ab), 1.0e-8), 0.0, 1.0);
+        near = min(near, distance(p, s.xy + ab * t));
+    }
+    // an uneven edge with bulges and gaps, like a real front line
+    let wobble = sin(p.x * 3.7 + p.y * 2.3) * 0.13 + sin(p.y * 6.1 - p.x * 4.9) * 0.09
+        + sin(p.x * 13.0 + p.y * 7.0) * 0.045 + sin(p.x * 31.0 + p.y * 23.0) * 0.018;
+    let radius = in.front.y;
+    let d = near + wobble * clamp(radius * 2.5, 0.0, 1.0) - radius;
     var c = in.color.rgb;
     if (d < 0.0) {
-        let n = u32(in.front.w - 0.5);
+        let n = u32(in.front.z - 0.5);
         c = vec3<f32>(f32((n >> 16u) & 255u), f32((n >> 8u) & 255u), f32(n & 255u)) / 255.0;
     }
     let px = abs(d) / view.upp / view.dpr;
@@ -133,8 +147,15 @@ fn vs_line(
         // the high half of an owner holds the war side: 1 player, 2 enemy
         let sa = select(oa >> 16u, 0u, oa == NONE);
         let sb = select(ob >> 16u, 0u, ob == NONE);
-        let front = !coast && ((sa == 1u && sb == 2u) || (sa == 2u && sb == 1u));
-        if (front) {
+        let opposed = !coast && ((sa == 1u && sb == 2u) || (sa == 2u && sb == 1u));
+        // where the fighting has already moved into a province, the line is
+        // drawn there and not on the old border
+        var moved = false;
+        if (opposed) {
+            moved = textureLoad(prov_front, texel(ab.x), 0).w > 0.5
+                || textureLoad(prov_front, texel(ab.y), 0).w > 0.5;
+        }
+        if (opposed && !moved) {
             if (mode == 0u) {
                 w = 2.4;
                 col = vec4<f32>(1.0, 0.95, 0.85, 0.95);

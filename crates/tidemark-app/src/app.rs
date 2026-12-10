@@ -1,6 +1,7 @@
 //! Game logic and UI state: sessions, actions, map taps, frame building.
 
 use tidemark_core::pack::NO_COUNTRY;
+use tidemark_core::save::SaveGame;
 use tidemark_core::state::{Changed, MapState};
 
 use crate::actions::Action;
@@ -9,9 +10,10 @@ use crate::camera::Camera;
 use crate::game::{self, Mode, Session, Settings, Tool, World};
 use crate::gpu::Gpu;
 use crate::labels;
-use crate::map_gfx::MapFrame;
+use crate::map_gfx::{FrontCache, MapFrame};
+use crate::platform;
 use crate::render::{FrameDesc, Renderer};
-use crate::screens::{self, Overlay, Screen, Ui, View};
+use crate::screens::{self, Overlay, SaveRow, Screen, Ui, View};
 use crate::strings::{tr, trf};
 use crate::update::{self, Updater};
 
@@ -43,6 +45,11 @@ pub struct Core {
     pub drawing: Option<Drawing>,
     /// Country waiting for a new name from the text dialog.
     pub renaming: Option<u16>,
+    /// Suggested name of a save waiting for the text dialog.
+    pub naming_save: Option<String>,
+    /// Per (province, attacker): the border an attack starts from and how
+    /// deep the province is. Cleared when land changes hands.
+    pub front_cache: FrontCache,
 }
 
 impl Core {
@@ -74,6 +81,8 @@ impl Core {
             warn_wait: 0.0,
             drawing: None,
             renaming: None,
+            naming_save: None,
+            front_cache: Default::default(),
             updater: {
                 let mut u = Updater::default();
                 u.start_check();
@@ -161,7 +170,9 @@ impl Core {
     }
 
     fn continue_latest(&mut self) {
-        if let Some(g) = game::latest_save() {
+        let g =
+            game::latest_save().or_else(|| game::list_saves().into_iter().next().map(|e| e.game));
+        if let Some(g) = g {
             let s = Session::from_save(&mut self.world, &g);
             self.open_session(s, Some(g.camera));
         }
@@ -182,6 +193,142 @@ impl Core {
         s.dirty = false;
         self.ui.continue_line = continue_line(&self.world);
         Ok(())
+    }
+
+    /// "Save": ask how to call it (without a dialog, use the suggestion).
+    fn ask_save_name(&mut self) {
+        let Some(s) = &self.session else { return };
+        let mut name = match s.active {
+            Some(c) => s.country_name(c).to_string(),
+            None => s.mode.title().to_string(),
+        };
+        let taken = game::list_saves();
+        let base = name.clone();
+        let mut n = 2;
+        while taken.iter().any(|e| e.game.title == name) {
+            name = format!("{base} {n}");
+            n += 1;
+        }
+        if platform::prompt_text(tr("saves.name_title"), &name) {
+            self.naming_save = Some(name);
+        } else {
+            self.save_as(&name);
+        }
+    }
+
+    /// The answer of the name dialog, once there is one.
+    pub fn poll_save_name(&mut self) {
+        if self.naming_save.is_none() {
+            return;
+        }
+        let Some(text) = platform::take_text() else {
+            return;
+        };
+        self.naming_save = None;
+        // an empty answer means the dialog was cancelled
+        let name = text.trim();
+        if !name.is_empty() {
+            self.save_as(name);
+        }
+    }
+
+    /// Keep the current game as a save called `name`.
+    pub fn save_as(&mut self, name: &str) {
+        let cam = [
+            self.camera.center[0],
+            self.camera.center[1],
+            self.camera.zoom,
+        ];
+        let Some(s) = &self.session else { return };
+        let mut g = s.to_save(&self.world, cam, game::now_secs());
+        g.title = name.to_string();
+        match game::write_named(&g).and_then(|()| self.save()) {
+            Ok(()) => {
+                if self.ui.top() == Some(Overlay::Pause) {
+                    self.ui.pop();
+                }
+                self.ui.toast(trf("toast.saved_as", &[name]));
+            }
+            Err(e) => self.ui.toast(trf("toast.save_failed", &[&e])),
+        }
+    }
+
+    fn refresh_saves(&mut self) {
+        let now = game::now_secs();
+        self.ui.saves = game::list_saves()
+            .into_iter()
+            .map(|e| {
+                let g = &e.game;
+                let name = if g.title.is_empty() {
+                    tr("saves.auto").to_string()
+                } else {
+                    g.title.clone()
+                };
+                // short enough for one line: country (or mode), year, age
+                let country = g
+                    .active_country
+                    .as_ref()
+                    .and_then(|t| self.world.pack.countries.iter().find(|c| &c.tag == t));
+                let mut detail = vec![match (&g.play, country) {
+                    (Some(_), Some(c)) => c.name.clone(),
+                    _ => Mode::Editor.title().to_string(),
+                }];
+                if let Some(p) = &g.play {
+                    detail.push(trf("saves.year", &[&p.year().to_string()]));
+                }
+                detail.push(ago(now.saturating_sub(g.saved_at)));
+                SaveRow {
+                    file: e.file,
+                    name,
+                    detail: detail.join(" · "),
+                }
+            })
+            .collect();
+    }
+
+    fn open_saves(&mut self) {
+        self.refresh_saves();
+        self.ui.saves_page = 0;
+        self.ui.delete_armed = None;
+        self.ui.push(Overlay::Saves);
+    }
+
+    fn load_save(&mut self, i: usize) {
+        let Some(file) = self.ui.saves.get(i).map(|r| r.file.clone()) else {
+            return;
+        };
+        let Some(e) = game::list_saves().into_iter().find(|e| e.file == file) else {
+            return;
+        };
+        // the game being left is kept in its autosave slot
+        self.autosave();
+        self.drawing = None;
+        let s = Session::from_save(&mut self.world, &e.game);
+        self.open_session(s, Some(e.game.camera));
+        if let Some(s) = &mut self.session {
+            s.dirty = true;
+        }
+        self.geometry_dirty = true;
+        self.gpu_dirty_all = true;
+        self.selection_dirty = true;
+    }
+
+    /// The first tap arms the button, the second one deletes.
+    fn delete_save(&mut self, i: u16) {
+        if self.ui.delete_armed != Some(i) {
+            self.ui.delete_armed = Some(i);
+            self.ui.toast(tr("saves.confirm_delete"));
+            return;
+        }
+        self.ui.delete_armed = None;
+        let Some(file) = self.ui.saves.get(i as usize).map(|r| r.file.clone()) else {
+            return;
+        };
+        if let Err(e) = game::delete_save(&file) {
+            self.ui.toast(trf("toast.save_failed", &[&e]));
+        }
+        self.refresh_saves();
+        self.ui.continue_line = continue_line(&self.world);
     }
 
     pub fn autosave(&mut self) {
@@ -260,13 +407,17 @@ impl Core {
             Action::Resume => {
                 self.ui.pop();
             }
-            Action::Save => match self.save() {
-                Ok(()) => {
-                    self.ui.pop();
-                    self.ui.toast(tr("toast.saved"));
-                }
-                Err(e) => self.ui.toast(trf("toast.save_failed", &[&e])),
-            },
+            Action::Save => self.ask_save_name(),
+            Action::OpenSaves => self.open_saves(),
+            Action::CloseSaves => {
+                self.ui.pop();
+            }
+            Action::LoadSave(i) => self.load_save(i as usize),
+            Action::DeleteSave(i) => self.delete_save(i),
+            Action::SavesPage(i) => {
+                self.ui.saves_page = i;
+                self.ui.delete_armed = None;
+            }
             Action::ExitToMenu => {
                 if let Err(e) = self.save() {
                     self.ui.toast(trf("toast.save_failed", &[&e]));
@@ -387,6 +538,7 @@ impl Core {
                     self.ui.top(),
                     Some(
                         Overlay::Pause
+                            | Overlay::Saves
                             | Overlay::Settings
                             | Overlay::About
                             | Overlay::Layers
@@ -595,6 +747,9 @@ impl Core {
             r.map.marked = self.marked();
             self.gpu_dirty_all = true;
         }
+        if self.gpu_dirty_all || !self.gpu_dirty.is_empty() {
+            self.front_cache.clear();
+        }
         let fronts = self.fronts();
         r.map.set_fronts(&gpu.queue, self.state(), &fronts);
         if self.gpu_dirty_all {
@@ -658,7 +813,15 @@ impl Core {
 }
 
 fn continue_line(world: &World) -> Option<String> {
-    let g = game::latest_save()?;
+    match game::latest_save() {
+        Some(g) => Some(describe(world, &g)),
+        // only named saves are left: the load button must stay
+        None => game::list_saves().first().map(|e| describe(world, &e.game)),
+    }
+}
+
+/// "Mode · era · country" of a save.
+fn describe(world: &World, g: &SaveGame) -> String {
     let mode = if g.mode == "play" {
         Mode::Play
     } else {
@@ -670,7 +833,17 @@ fn continue_line(world: &World) -> Option<String> {
             parts.push(c.name.clone());
         }
     }
-    Some(parts.join(" · "))
+    parts.join(" · ")
+}
+
+fn ago(secs: u64) -> String {
+    let n = |v: u64| v.to_string();
+    match secs {
+        0..=59 => tr("saves.now").to_string(),
+        60..=3599 => trf("saves.minutes", &[&n(secs / 60)]),
+        3600..=86_399 => trf("saves.hours", &[&n(secs / 3600)]),
+        _ => trf("saves.days", &[&n(secs / 86_400)]),
+    }
 }
 
 /// Frame Europe like the menu mockup (lon -12..26).

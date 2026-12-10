@@ -219,7 +219,48 @@ fn full_game_flow() {
     assert_eq!(h.core.world.pack.provinces.len(), provinces.len());
     assert_eq!(s.state.owners, owners);
     assert_eq!(s.play.as_ref().map(|p| p.weeks), play.map(|p| p.weeks));
-    h.core.action(Action::ExitToMenu);
+
+    // named saves: several are kept side by side, loaded and deleted
+    h.action(Action::Pause);
+    h.action(Action::Save);
+    h.core.save_as("Вторая партия");
+    h.core.save_as("Вторая партия");
+    h.action(Action::ExitToMenu);
+    shot(&mut h, "24-menu-with-saves");
+    h.action(Action::OpenSaves);
+    shot(&mut h, "25-saves");
+    let named = |h: &Headless| {
+        h.core
+            .ui
+            .saves
+            .iter()
+            .filter(|r| r.file.starts_with("saves/"))
+            .count()
+    };
+    assert_eq!(named(&h), 2, "the same name overwrites");
+    let i = h
+        .core
+        .ui
+        .saves
+        .iter()
+        .position(|r| r.name == "Вторая партия")
+        .unwrap() as u16;
+    h.action(Action::LoadSave(i));
+    assert_eq!(h.core.session.as_ref().expect("loads").state.owners, owners);
+    h.action(Action::Pause);
+    h.action(Action::OpenSaves);
+    let i = h
+        .core
+        .ui
+        .saves
+        .iter()
+        .position(|r| r.name == "Вторая партия")
+        .unwrap() as u16;
+    h.action(Action::DeleteSave(i));
+    assert_eq!(named(&h), 2, "one tap is not enough to delete");
+    h.action(Action::DeleteSave(i));
+    assert_eq!(named(&h), 1);
+    h.action(Action::ExitToMenu);
 
     // editor: a free strip cuts and repaints, undo gives the land back
     h.action(Action::Editor);

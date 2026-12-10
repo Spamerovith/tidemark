@@ -926,7 +926,9 @@ impl PlayState {
         } else {
             self.pick(&alive)
         };
-        self.ai_shop(c);
+        // an invaded country has nobody left to call up
+        let invaded = self.fighting(c) && self.kept(&area, c) < crate::war::WHOLE;
+        self.ai_shop(c, !invaded);
 
         // neighbouring (own province, foreign province, foreign owner)
         let mut options: Vec<(u32, u32, CountryId)> = Vec::new();
@@ -957,7 +959,7 @@ impl PlayState {
     }
 
     /// The AI spends spare money and picks research.
-    fn ai_shop(&mut self, c: CountryId) {
+    fn ai_shop(&mut self, c: CountryId, recruit: bool) {
         let year = self.year();
         let war = self.fighting(c);
         let roll = self.random();
@@ -983,6 +985,9 @@ impl PlayState {
         }
         if tech_roll > 0.97 {
             f.build(Building::Factory);
+        }
+        if !recruit {
+            return;
         }
         let fuel_ok = f.fuel_factor() >= 1.0;
         // the AI does not grow far beyond its starting army

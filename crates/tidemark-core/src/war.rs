@@ -25,8 +25,17 @@ const ADVANCE: f32 = 700.0;
 const LOSSES_PER_POWER: f32 = 2.2;
 /// A drawn offensive that cannot advance is called off after this many weeks.
 const STALL_LIMIT: f32 = 8.0;
-/// Provinces one offensive pushes into at the same time.
-const FRONT_WIDTH: usize = 7;
+/// Nobody gains ground unless the defender's enemies together are at least
+/// this strong compared with the defender's whole army.
+const OVERMATCH: f32 = 0.8;
+/// Of every share of land lost, this much of the army is lost with it.
+const ARMY_PER_LAND: f32 = 0.85;
+/// A country that has lost land can no longer call up new people.
+pub(crate) const WHOLE: f32 = 0.97;
+/// A wide front gains more in total than a narrow one, up to this factor.
+const WIDTH_BONUS: f32 = 3.0;
+/// Weeks after which the strong and weak sectors of a front move elsewhere.
+const SECTOR_WEEKS: f32 = 14.0;
 /// Preparing a landing takes this long.
 pub const LANDING_WEEKS: f32 = 8.0;
 
@@ -52,6 +61,13 @@ pub struct Landing {
     pub at: P2,
 }
 
+/// 0.3..1.7, different for every province and changing over time.
+fn unevenness(province: u32, sector: u32) -> f32 {
+    let h = (province.wrapping_mul(2_654_435_761) ^ sector.wrapping_mul(40_503))
+        .wrapping_mul(2_246_822_519);
+    0.3 + (h >> 22) as f32 / 1023.0 * 1.4
+}
+
 fn pair(a: CountryId, b: CountryId) -> (CountryId, CountryId) {
     (a.min(b), a.max(b))
 }
@@ -66,10 +82,35 @@ impl PlayState {
         }
     }
 
-    /// Strength `c` can bring against `foe`: several wars split the army.
+    /// Strength `c` can bring against `foe`. Several wars split the army,
+    /// and the strongest enemy gets most of it: a beaten remnant does not
+    /// tie down half of it.
     fn committed(&self, c: CountryId, foe: CountryId) -> f32 {
-        let wars = self.enemies(c).len().max(1) as f32;
-        self.power_against(c, foe) * self.boost(c, foe) / wars.sqrt()
+        let theirs = self.power_against(foe, c);
+        let all: f32 = self
+            .enemies(c)
+            .iter()
+            .map(|&e| self.power_against(e, c))
+            .sum();
+        let share = if all > theirs {
+            (theirs / all).sqrt().max(0.2)
+        } else {
+            1.0
+        };
+        self.power_against(c, foe) * self.boost(c, foe) * share
+    }
+
+    /// Whether the enemies of `def` are strong enough to push it back at all.
+    fn overmatched(&self, att: CountryId, def: CountryId) -> bool {
+        if def == NO_COUNTRY {
+            return true;
+        }
+        let against: f32 = self
+            .enemies(def)
+            .iter()
+            .map(|&e| self.power_against(e, def) * self.boost(e, def))
+            .sum();
+        against >= self.power_against(def, att) * OVERMATCH
     }
 
     /// Strength of `c` when holding its ground against `foe`.
@@ -136,6 +177,7 @@ impl PlayState {
         let mut advancing: HashSet<(CountryId, CountryId)> = HashSet::new();
         let mut pushed: HashSet<(u32, CountryId)> = HashSet::new();
         let mut lost_land: HashMap<CountryId, CountryId> = HashMap::new();
+        let mut taken: HashMap<CountryId, f32> = HashMap::new();
 
         let mut i = 0;
         while i < self.offensives.len() {
@@ -168,7 +210,7 @@ impl PlayState {
                     .find(|&q| state.owner(q) == att)
             };
             // only land next to ours can be attacked: no jumping over water
-            let mut reach: Vec<(u32, u32)> = pool
+            let reach: Vec<(u32, u32)> = pool
                 .iter()
                 .copied()
                 .filter(|&p| state.owner(p) == def)
@@ -193,7 +235,8 @@ impl PlayState {
                 + ((f.tanks + f.e_tanks) / (f.troops / 200.0 + 1.0)).min(1.0) * 0.6
                 + f.bonus(Effect::Speed) * 0.6)
                 .min(2.0);
-            let speed = if ratio < BREAKTHROUGH || f.troops < 500.0 {
+            let hopeless = ratio < BREAKTHROUGH || !self.overmatched(att, def);
+            let speed = if hopeless || f.troops < 500.0 {
                 0.0
             } else {
                 ADVANCE * (ratio - 0.62).min(1.6) * mobility
@@ -219,28 +262,27 @@ impl PlayState {
             self.offensives[i].stalled = 0.0;
             advancing.insert((att, def));
 
-            // finish what was started, then head for the target
-            let goal = self.offensives[i].origin;
-            let done = |p: u32| {
-                self.front
-                    .iter()
-                    .find(|f| f.province == p && f.attacker == att)
-                    .map(|f| f.progress)
-                    .unwrap_or(0.0)
-            };
-            let far = |p: u32| {
-                let l = pack.provinces[p as usize].label;
-                (l[0] - goal[0]).hypot(l[1] - goal[1])
-            };
-            reach.sort_by(|a, b| {
-                done(b.0)
-                    .total_cmp(&done(a.0))
-                    .then(far(a.0).total_cmp(&far(b.0)))
-                    .then(a.0.cmp(&b.0))
-            });
-            reach.truncate(FRONT_WIDTH);
-            let share = speed * weeks / (reach.len() as f32).sqrt();
-            for (p, from) in reach {
+            // The whole line moves at once, from every side where we touch
+            // the enemy. Some sectors surge ahead while others lag.
+            let sector = (self.weeks / SECTOR_WEEKS) as u32;
+            let weights: Vec<f32> = reach
+                .iter()
+                .map(|&(p, _)| {
+                    let around = &graph.next[p as usize];
+                    let ours = around.iter().filter(|&&q| state.owner(q) == att).count();
+                    // attacked from most sides: it crumbles faster
+                    let squeezed = if ours * 3 >= around.len().max(1) * 2 {
+                        1.8
+                    } else {
+                        1.0
+                    };
+                    unevenness(p, sector) * squeezed
+                })
+                .collect();
+            let total = speed * weeks * (reach.len() as f32).sqrt().min(WIDTH_BONUS);
+            let sum: f32 = weights.iter().sum();
+            for ((p, from), weight) in reach.into_iter().zip(weights) {
+                let share = total * weight / sum;
                 let capital =
                     def != NO_COUNTRY && province_contains(pack, p, self.capitals[def as usize]);
                 let need = (pack.provinces[p as usize].area_km2 + 1500.0)
@@ -273,6 +315,7 @@ impl PlayState {
                     tick.changed.push(p);
                     if def != NO_COUNTRY {
                         lost_land.insert(def, att);
+                        *taken.entry(def).or_default() += pack.provinces[p as usize].area_km2;
                     }
                 }
             }
@@ -294,7 +337,15 @@ impl PlayState {
         });
 
         self.casualties(&contact, &advancing, weeks);
-        self.mobilise(weeks);
+        // soldiers, depots and factories go with the land
+        let area = areas(pack, state);
+        for (c, lost) in taken {
+            let left = area.get(c as usize).copied().unwrap_or(0.0);
+            if let Some(f) = self.forces.get_mut(c as usize) {
+                f.lose_land(lost / (left + lost).max(1.0) * ARMY_PER_LAND);
+            }
+        }
+        self.mobilise(&area, weeks);
         self.surrenders(pack, state, &lost_land, &graph, tick);
     }
 
@@ -342,10 +393,21 @@ impl PlayState {
         }
     }
 
-    /// A country that has been attacked calls up its people.
-    fn mobilise(&mut self, weeks: f32) {
+    /// Share of its starting land `c` still holds.
+    pub(crate) fn kept(&self, area: &[f32], c: CountryId) -> f32 {
+        let i = c as usize;
+        area.get(i).copied().unwrap_or(0.0)
+            / self.initial_area.get(i).copied().unwrap_or(0.0).max(1.0)
+    }
+
+    /// A country that has been attacked calls up its people, as long as the
+    /// enemy has not marched in.
+    fn mobilise(&mut self, area: &[f32], weeks: f32) {
         let attacked: HashSet<CountryId> = self.wars.iter().map(|w| w.b).collect();
         for c in attacked {
+            if self.kept(area, c) < WHOLE {
+                continue;
+            }
             let Some(f) = self.forces.get_mut(c as usize) else {
                 continue;
             };

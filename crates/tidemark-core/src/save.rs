@@ -22,6 +22,9 @@ pub struct SaveGame {
     pub saved_at: u64,
     /// "editor" or "play".
     pub mode: String,
+    /// Name the player gave this save (empty for autosaves).
+    #[serde(default)]
+    pub title: String,
     /// Era label shown to the player (e.g. "Сегодня").
     pub era: String,
     /// Active country tag.
@@ -134,6 +137,7 @@ impl SaveGame {
             pack_id: pack_id.to_string(),
             saved_at: 0,
             mode: "editor".into(),
+            title: String::new(),
             era: String::new(),
             active_country: None,
             camera: [0.0, 0.0, 1.0],

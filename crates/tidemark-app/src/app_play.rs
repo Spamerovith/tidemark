@@ -1,19 +1,22 @@
 //! Drawing strokes, running the game clock and the editor's country tools.
 
+use std::collections::{BTreeMap, HashMap};
+
 use tidemark_core::geom::P2;
 use tidemark_core::military::{Tech, BUILDINGS, UNITS};
-use tidemark_core::pack::NO_COUNTRY;
+use tidemark_core::pack::{WorldPack, NO_COUNTRY, NO_PROVINCE};
 use tidemark_core::palette;
 use tidemark_core::rules::{AttackError, Event, Goal, Outcome, MAX_PROVINCES};
 use tidemark_core::save::SaveGame;
 use tidemark_core::scenario;
 use tidemark_core::split::{self, Cut, Stroke};
-use tidemark_core::state::{Changed, CountryState, Edit};
+use tidemark_core::state::{Changed, CountryState, Edit, MapState};
 use tidemark_core::tech::CATEGORIES;
 use tidemark_core::LANDING_WEEKS;
 
 use crate::app::Core;
 use crate::game::{self, Mode, Session, Tool};
+use crate::map_gfx::{FrontCache, FrontShape, MAX_SEGMENTS};
 use crate::platform::{self, Sound};
 use crate::play_ui::short;
 use crate::screens::{Overlay, Screen};
@@ -196,7 +199,9 @@ impl Core {
     /// Advance the running game and wave animations. True while they move.
     pub fn tick_game(&mut self, dt: f32) -> bool {
         self.poll_rename();
-        let mut busy = self.drawing.is_some() || self.renaming.is_some();
+        self.poll_save_name();
+        let mut busy =
+            self.drawing.is_some() || self.renaming.is_some() || self.naming_save.is_some();
         self.rebuild_wait = (self.rebuild_wait - dt).max(0.0);
         self.warn_wait = (self.warn_wait - dt).max(0.0);
 
@@ -346,26 +351,44 @@ impl Core {
     }
 
     /// Every front for the renderer: province, direction, position and who
-    /// is advancing.
-    pub fn fronts(&self) -> Vec<(u32, [f32; 2], f32, u16)> {
-        let Some(play) = self.session.as_ref().and_then(|s| s.play.as_ref()) else {
+    /// The fronts inside provinces: how far each has got from the border it
+    /// started at, on every side where the attacker touches the province.
+    pub fn fronts(&mut self) -> Vec<FrontShape> {
+        let Some(s) = &self.session else {
             return Vec::new();
         };
-        play.front
+        let Some(play) = &s.play else {
+            return Vec::new();
+        };
+        // the leading attacker of every province that is being fought over
+        let mut leading: BTreeMap<u32, (u16, f32)> = BTreeMap::new();
+        for f in &play.front {
+            if (f.province as usize) < self.world.pack.provinces.len() {
+                let e = leading.entry(f.province).or_insert((f.attacker, 0.0));
+                if f.progress >= e.1 {
+                    *e = (f.attacker, f.progress);
+                }
+            }
+        }
+        let missing: HashMap<u32, u16> = leading
             .iter()
-            .filter_map(|f| {
-                let b = self.world.pack.provinces.get(f.province as usize)?.bbox;
-                let along = |x: f32, y: f32| x * f.dir[0] + y * f.dir[1];
-                let corners = [
-                    along(b.min[0], b.min[1]),
-                    along(b.max[0], b.min[1]),
-                    along(b.min[0], b.max[1]),
-                    along(b.max[0], b.max[1]),
-                ];
-                let lo = corners.iter().copied().fold(f32::MAX, f32::min);
-                let hi = corners.iter().copied().fold(f32::MIN, f32::max);
-                let cut = lo + (hi - lo) * f.progress.clamp(0.0, 1.0);
-                Some((f.province, f.dir, cut, f.attacker))
+            .filter(|(&p, &(a, _))| !self.front_cache.contains_key(&(p, a)))
+            .map(|(&p, &(a, _))| (p, a))
+            .collect();
+        if !missing.is_empty() {
+            let found = border_shapes(&self.world.pack, &s.state, &missing);
+            self.front_cache.extend(found);
+        }
+        leading
+            .into_iter()
+            .filter_map(|(province, (attacker, progress))| {
+                let (segments, reach) = self.front_cache.get(&(province, attacker))?;
+                (!segments.is_empty()).then(|| FrontShape {
+                    province,
+                    attacker,
+                    radius: reach * progress.clamp(0.0, 1.0),
+                    segments: segments.clone(),
+                })
             })
             .collect()
     }
@@ -662,3 +685,75 @@ const NEW_COLORS: [[u8; 3]; 8] = [
     [0x3F, 0x96, 0x9A],
     [0x9C, 0x6E, 0x54],
 ];
+
+/// For each attacked province: the line segments it shares with the
+/// attacker's land, and how far its farthest point is from them.
+fn border_shapes(pack: &WorldPack, state: &MapState, wanted: &HashMap<u32, u16>) -> FrontCache {
+    let lod = pack.detailed();
+    let mut lines: HashMap<u32, Vec<&[[f32; 2]]>> = HashMap::new();
+    for b in &lod.borders {
+        if b.len < 2 || b.b == NO_PROVINCE {
+            continue;
+        }
+        for (inside, outside) in [(b.a, b.b), (b.b, b.a)] {
+            if let Some(&attacker) = wanted.get(&inside) {
+                if state.owner(outside) == attacker {
+                    lines.entry(inside).or_default().push(lod.arc_points(b));
+                }
+            }
+        }
+    }
+    wanted
+        .iter()
+        .map(|(&p, &attacker)| {
+            let segments = lines
+                .get(&p)
+                .map(|l| thin(l, MAX_SEGMENTS))
+                .unwrap_or_default();
+            let mut reach = 0.0f32;
+            for ring in lod.province_rings(p) {
+                for &q in lod.ring_points(ring) {
+                    let near = segments
+                        .iter()
+                        .map(|s| segment_distance(q, s))
+                        .fold(f32::MAX, f32::min);
+                    if near < f32::MAX {
+                        reach = reach.max(near);
+                    }
+                }
+            }
+            ((p, attacker), (segments, reach))
+        })
+        .collect()
+}
+
+/// At most `max` segments that follow the given polylines.
+fn thin(lines: &[&[[f32; 2]]], max: usize) -> Vec<[f32; 4]> {
+    // longest first, in case there are more pieces than segments
+    let mut lines: Vec<&[[f32; 2]]> = lines.to_vec();
+    lines.sort_by_key(|l| std::cmp::Reverse(l.len()));
+    lines.truncate(max);
+    let total: usize = lines.iter().map(|l| l.len() - 1).sum();
+    let spare = max - lines.len();
+    let mut out = Vec::with_capacity(max);
+    for l in lines {
+        let n = l.len() - 1;
+        let parts = (1 + spare * n / total.max(1)).min(n);
+        for k in 0..parts {
+            let (a, b) = (l[k * n / parts], l[(k + 1) * n / parts]);
+            out.push([a[0], a[1], b[0], b[1]]);
+        }
+    }
+    out
+}
+
+fn segment_distance(p: [f32; 2], s: &[f32; 4]) -> f32 {
+    let (dx, dy) = (s[2] - s[0], s[3] - s[1]);
+    let len = dx * dx + dy * dy;
+    let t = if len > 0.0 {
+        (((p[0] - s[0]) * dx + (p[1] - s[1]) * dy) / len).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (p[0] - s[0] - dx * t).hypot(p[1] - s[1] - dy * t)
+}

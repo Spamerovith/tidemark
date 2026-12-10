@@ -115,3 +115,106 @@ fn conquering_a_big_neighbour_takes_years() {
     let (_, germany, ..) = war("UKR", "DEU", 52, false);
     assert!(germany > 0.8, "{germany}");
 }
+
+#[test]
+fn the_whole_border_advances_from_every_side() {
+    let mut pack = world();
+    let mut state = MapState::from_pack(&pack);
+    let rus = state.country_by_tag("RUS").unwrap();
+    let ukr = state.country_by_tag("UKR").unwrap();
+    let blr = state.country_by_tag("BLR").unwrap();
+    // Russia also holds Belarus: Ukraine is attacked from the east and north
+    for o in &mut state.owners {
+        if *o == blr {
+            *o = rus;
+        }
+    }
+    let mut play = PlayState::new(&pack, &state, rus, Difficulty::Easy, Goal::Free, 2026, 5);
+    play.forces[rus as usize].troops = 6_000_000.0;
+    play.declare_war(rus, ukr);
+    play.advance(&mut pack, &mut state, 2.0);
+    let mut touching = std::collections::HashSet::new();
+    for b in &pack.detailed().borders {
+        if b.len < 2 || b.b == tidemark_core::pack::NO_PROVINCE {
+            continue;
+        }
+        for (x, y) in [(b.a, b.b), (b.b, b.a)] {
+            if state.owner(x) == ukr && state.owner(y) == rus {
+                touching.insert(x);
+            }
+        }
+    }
+    let moving: Vec<_> = play.front.iter().filter(|f| f.attacker == rus).collect();
+    assert!(touching.len() > 8, "{}", touching.len());
+    assert!(
+        touching
+            .iter()
+            .all(|p| moving.iter().any(|f| f.province == *p)),
+        "every province on the line is under attack: {} of {}",
+        moving.len(),
+        touching.len()
+    );
+    let depth: Vec<f32> = moving.iter().map(|f| f.progress).collect();
+    let max = depth.iter().copied().fold(0.0, f32::max);
+    let min = depth.iter().copied().fold(1.0, f32::min);
+    assert!(max > min * 1.5, "the line is uneven: {min}..{max}");
+}
+
+#[test]
+fn a_much_weaker_neighbour_cannot_advance_against_a_busy_giant() {
+    let mut pack = world();
+    let mut state = MapState::from_pack(&pack);
+    let ukr = state.country_by_tag("UKR").unwrap();
+    let pol = state.country_by_tag("POL").unwrap();
+    let mut play = PlayState::new(&pack, &state, ukr, Difficulty::Hard, Goal::Free, 2026, 5);
+    play.forces[ukr as usize].troops = 800_000.0;
+    play.forces[pol as usize].troops = 260_000.0;
+    // several wars at once, which used to split the army into helplessness
+    for tag in ["ROU", "BGR", "HUN", "SVK", "MDA"] {
+        let c = state.country_by_tag(tag).unwrap();
+        play.declare_war(ukr, c);
+    }
+    play.declare_war(pol, ukr);
+    let before: Vec<_> = state.owners.clone();
+    for _ in 0..26 {
+        play.advance(&mut pack, &mut state, 1.0);
+    }
+    let taken = before
+        .iter()
+        .zip(&state.owners)
+        .filter(|(&a, &b)| a == ukr && b == pol)
+        .count();
+    assert_eq!(taken, 0, "Poland took Ukrainian land");
+}
+
+#[test]
+fn an_invaded_country_only_gets_weaker() {
+    let mut pack = world();
+    let mut state = MapState::from_pack(&pack);
+    let rus = state.country_by_tag("RUS").unwrap();
+    let ukr = state.country_by_tag("UKR").unwrap();
+    let mut play = PlayState::new(&pack, &state, rus, Difficulty::Normal, Goal::Free, 2026, 5);
+    play.forces[rus as usize].troops = 6_000_000.0;
+    let start = areas(&pack, &state)[ukr as usize];
+    let army = play.forces[ukr as usize].troops;
+    play.declare_war(rus, ukr);
+    let mut last = f32::MAX;
+    let mut checked = 0;
+    for _ in 0..400 {
+        play.advance(&mut pack, &mut state, 0.5);
+        let kept = areas(&pack, &state)[ukr as usize] / start;
+        let troops = play.forces[ukr as usize].troops;
+        if kept < 0.9 {
+            assert!(troops <= last * 1.001, "army grew: {last} -> {troops}");
+            last = troops;
+            checked += 1;
+        }
+        if kept < 0.5 {
+            assert!(troops < army * 0.6, "{troops} of {army} with {kept} left");
+        }
+        if !play.at_war(rus, ukr) {
+            break;
+        }
+    }
+    assert!(checked > 0, "Ukraine never lost any land");
+}

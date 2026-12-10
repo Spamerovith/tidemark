@@ -1,5 +1,7 @@
 //! GPU side of the map: province fills, border lines, selection outline.
 
+use std::collections::HashMap;
+
 use tidemark_core::geom::P2;
 use tidemark_core::pack::{WorldPack, NO_COUNTRY};
 use tidemark_core::palette;
@@ -76,6 +78,23 @@ pub struct MapFrame<'a> {
     pub show_province_borders: bool,
 }
 
+/// Border segments one front can follow, and fronts shown at once.
+pub const MAX_SEGMENTS: usize = 32;
+const MAX_FRONTS: usize = 1024;
+
+/// A front inside a province: everything closer than `radius` to one of the
+/// `segments` (x1, y1, x2, y2) belongs to the attacker.
+#[derive(Clone, Debug)]
+pub struct FrontShape {
+    pub province: u32,
+    pub attacker: u16,
+    pub radius: f32,
+    pub segments: Vec<[f32; 4]>,
+}
+
+/// Per (province, attacker): its front segments and how deep it is.
+pub type FrontCache = HashMap<(u32, u16), (Vec<[f32; 4]>, f32)>;
+
 pub struct MapGfx {
     fill_pipe: wgpu::RenderPipeline,
     line_pipe: wgpu::RenderPipeline,
@@ -91,6 +110,9 @@ pub struct MapGfx {
     captures: Vec<[f32; 4]>,
     /// Provinces with a front in them.
     captured: Vec<u32>,
+    /// Border segments of the fronts, one row per front.
+    segment_tex: wgpu::Texture,
+    segments: Vec<[f32; 4]>,
     lods: Vec<LodGpu>,
     selection: Option<(u32, Mesh)>,
     /// Per country: 1 the player, 2 at war with the player.
@@ -260,6 +282,20 @@ impl MapGfx {
         let color_tex = mk_tex("province colours", wgpu::TextureFormat::Rgba8Unorm);
         let owner_tex = mk_tex("province owners", wgpu::TextureFormat::R32Uint);
         let capture_tex = mk_tex("province fronts", wgpu::TextureFormat::Rgba32Float);
+        let segment_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("front segments"),
+            size: wgpu::Extent3d {
+                width: MAX_SEGMENTS as u32,
+                height: MAX_FRONTS as u32,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba32Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
         let view_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("map view"),
             size: std::mem::size_of::<ViewUniform>() as u64,
@@ -310,6 +346,10 @@ impl MapGfx {
                 tex_entry(1, wgpu::TextureSampleType::Float { filterable: false }),
                 tex_entry(2, wgpu::TextureSampleType::Uint),
                 tex_entry(3, wgpu::TextureSampleType::Float { filterable: false }),
+                wgpu::BindGroupLayoutEntry {
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ..tex_entry(4, wgpu::TextureSampleType::Float { filterable: false })
+                },
             ],
         });
         let layout1 = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -330,6 +370,7 @@ impl MapGfx {
         let cv = color_tex.create_view(&Default::default());
         let ov = owner_tex.create_view(&Default::default());
         let fv = capture_tex.create_view(&Default::default());
+        let sv = segment_tex.create_view(&Default::default());
         let bind0 = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("map 0"),
             layout: &layout0,
@@ -349,6 +390,10 @@ impl MapGfx {
                 wgpu::BindGroupEntry {
                     binding: 3,
                     resource: wgpu::BindingResource::TextureView(&fv),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&sv),
                 },
             ],
         });
@@ -452,6 +497,8 @@ impl MapGfx {
             capture_tex,
             captures: vec![[0.0; 4]; (TEX_W * rows) as usize],
             captured: Vec::new(),
+            segment_tex,
+            segments: Vec::new(),
             lods,
             selection: None,
             sides: Vec::new(),
@@ -465,22 +512,42 @@ impl MapGfx {
         g
     }
 
-    /// Show how far each front has got. `fronts` holds, per province, the
-    /// direction of the advance, its position along it and the attacker.
-    pub fn set_fronts(
-        &mut self,
-        queue: &wgpu::Queue,
-        state: &MapState,
-        fronts: &[(u32, [f32; 2], f32, u16)],
-    ) {
+    /// Show how far each front has got.
+    pub fn set_fronts(&mut self, queue: &wgpu::Queue, state: &MapState, fronts: &[FrontShape]) {
         let mut next: Vec<(u32, [f32; 4])> = Vec::with_capacity(fronts.len());
-        for &(p, dir, cut, attacker) in fronts {
-            if (p as usize) < self.captures.len() {
-                let c = self.display_color(attacker, state);
-                let packed = c[0] as u32 * 65536 + c[1] as u32 * 256 + c[2] as u32;
-                next.push((p, [dir[0], dir[1], cut, packed as f32 + 1.0]));
+        let mut segments: Vec<[f32; 4]> = Vec::new();
+        for f in fronts.iter().take(MAX_FRONTS) {
+            if (f.province as usize) >= self.captures.len() {
+                continue;
             }
+            let c = self.display_color(f.attacker, state);
+            let packed = c[0] as u32 * 65536 + c[1] as u32 * 256 + c[2] as u32;
+            let count = f.segments.len().min(MAX_SEGMENTS);
+            let row = next.len();
+            segments.extend_from_slice(&f.segments[..count]);
+            segments.resize((row + 1) * MAX_SEGMENTS, [0.0; 4]);
+            next.push((
+                f.province,
+                [row as f32, f.radius, packed as f32 + 1.0, count as f32],
+            ));
         }
+        if segments != self.segments && !segments.is_empty() {
+            queue.write_texture(
+                self.segment_tex.as_image_copy(),
+                bytemuck::cast_slice(&segments),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(MAX_SEGMENTS as u32 * 16),
+                    rows_per_image: None,
+                },
+                wgpu::Extent3d {
+                    width: MAX_SEGMENTS as u32,
+                    height: next.len() as u32,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        self.segments = segments;
         let mut dirty: Vec<u32> = Vec::new();
         for &p in &self.captured {
             if !next.iter().any(|n| n.0 == p) {

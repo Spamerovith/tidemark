@@ -47,7 +47,13 @@ pub enum Action {
     ToggleSound,
     // overlays
     Resume,
+    /// Ask for a name and keep the game as a separate save.
     Save,
+    OpenSaves,
+    CloseSaves,
+    LoadSave(u16),
+    DeleteSave(u16),
+    SavesPage(u16),
     ExitToMenu,
     CloseSettings,
     ToggleLabels,

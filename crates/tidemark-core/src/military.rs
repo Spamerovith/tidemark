@@ -595,6 +595,16 @@ impl Forces {
         self.drones *= 1.0 - (share * 1.3).min(0.5);
     }
 
+    /// Part of the country is gone, and `share` of the army with it.
+    pub fn lose_land(&mut self, share: f32) {
+        let left = 1.0 - share.clamp(0.0, 1.0);
+        self.troops *= left;
+        self.tanks *= left;
+        self.e_tanks *= left;
+        self.aircraft *= left;
+        self.drones *= left;
+    }
+
     /// Strength in a fight against `enemy`.
     pub fn strength(&self, enemy: &Forces) -> Strength {
         let fuel = self.fuel_factor();
