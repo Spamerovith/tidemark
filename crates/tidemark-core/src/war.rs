@@ -1,0 +1,497 @@
+//! The fighting itself.
+//!
+//! Declaring war is enough: both armies press along the shared border and the
+//! stronger one slowly moves the front. A drawn offensive concentrates the
+//! army on one area. Land across the sea has to be reached by a landing.
+//! Defending is much easier than attacking.
+
+use std::collections::{HashMap, HashSet};
+
+use serde::{Deserialize, Serialize};
+
+use crate::geom::P2;
+use crate::military::{Effect, Forces};
+use crate::pack::{WorldPack, NO_COUNTRY};
+use crate::rules::{areas, province_contains, Event, Graph, Offensive, PlayState, Tick};
+use crate::state::{CountryId, MapState};
+
+/// A defender is worth this many times its strength.
+const DEFENCE: f32 = 1.6;
+/// The attacker needs this advantage over the entrenched defender to move.
+const BREAKTHROUGH: f32 = 0.8;
+/// km² per week gained for each point of advantage.
+const ADVANCE: f32 = 700.0;
+/// Soldiers lost per week for every point of enemy strength.
+const LOSSES_PER_POWER: f32 = 2.2;
+/// A drawn offensive that cannot advance is called off after this many weeks.
+const STALL_LIMIT: f32 = 8.0;
+/// Provinces one offensive pushes into at the same time.
+const FRONT_WIDTH: usize = 7;
+/// Preparing a landing takes this long.
+pub const LANDING_WEEKS: f32 = 8.0;
+
+/// A province the front is moving through.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Front {
+    pub province: u32,
+    pub attacker: CountryId,
+    /// 0..1: how much of it is already taken.
+    pub progress: f32,
+    /// Direction of the advance (unit vector, map space).
+    pub dir: [f32; 2],
+}
+
+/// A landing from the sea being prepared.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Landing {
+    pub attacker: CountryId,
+    pub defender: CountryId,
+    pub targets: Vec<u32>,
+    pub weeks_left: f32,
+    /// Where it is headed (map space).
+    pub at: P2,
+}
+
+fn pair(a: CountryId, b: CountryId) -> (CountryId, CountryId) {
+    (a.min(b), a.max(b))
+}
+
+impl PlayState {
+    /// Combat multiplier of `c` fighting `foe` (difficulty).
+    fn boost(&self, c: CountryId, foe: CountryId) -> f32 {
+        if foe == self.player && c != self.player {
+            self.difficulty.ai_strength()
+        } else {
+            1.0
+        }
+    }
+
+    /// Strength `c` can bring against `foe`: several wars split the army.
+    fn committed(&self, c: CountryId, foe: CountryId) -> f32 {
+        let wars = self.enemies(c).len().max(1) as f32;
+        self.power_against(c, foe) * self.boost(c, foe) / wars.sqrt()
+    }
+
+    /// Strength of `c` when holding its ground against `foe`.
+    fn holding(&self, c: CountryId, foe: CountryId) -> f32 {
+        if c == NO_COUNTRY {
+            return 1.0;
+        }
+        let forts = 1.0 + self.forces[c as usize].bonus(Effect::Defence);
+        self.committed(c, foe) * DEFENCE * forts
+    }
+
+    /// Every war has both armies pressing along the border.
+    fn open_fronts(&mut self) {
+        let mut missing = Vec::new();
+        for w in &self.wars {
+            for (att, def) in [(w.a, w.b), (w.b, w.a)] {
+                if !self
+                    .offensives
+                    .iter()
+                    .any(|o| o.auto && o.attacker == att && o.defender == def)
+                {
+                    missing.push((att, def));
+                }
+            }
+        }
+        for (attacker, defender) in missing {
+            self.offensives.push(Offensive {
+                attacker,
+                defender,
+                targets: Vec::new(),
+                progress: 0.0,
+                stalled: 0.0,
+                origin: self
+                    .capitals
+                    .get(defender as usize)
+                    .copied()
+                    .unwrap_or_default(),
+                auto: true,
+            });
+        }
+    }
+
+    /// One step of the war: the fronts move, both sides bleed, defenders
+    /// mobilise and beaten countries give up.
+    pub(crate) fn fight(
+        &mut self,
+        pack: &WorldPack,
+        state: &mut MapState,
+        weeks: f32,
+        tick: &mut Tick,
+    ) {
+        if self.wars.is_empty() && self.offensives.is_empty() {
+            self.front.clear();
+            return;
+        }
+        self.open_fronts();
+        let graph = Graph::build(pack);
+        let mut owned: HashMap<CountryId, Vec<u32>> = HashMap::new();
+        for (p, &o) in state.owners.iter().enumerate() {
+            owned.entry(o).or_default().push(p as u32);
+        }
+        // pairs whose armies touch, and sides that are gaining ground
+        let mut contact: HashSet<(CountryId, CountryId)> = HashSet::new();
+        let mut advancing: HashSet<(CountryId, CountryId)> = HashSet::new();
+        let mut pushed: HashSet<(u32, CountryId)> = HashSet::new();
+        let mut lost_land: HashMap<CountryId, CountryId> = HashMap::new();
+
+        let mut i = 0;
+        while i < self.offensives.len() {
+            let (att, def, auto) = {
+                let o = &self.offensives[i];
+                (o.attacker, o.defender, o.auto)
+            };
+            if def != NO_COUNTRY && !self.at_war(att, def) {
+                self.offensives.remove(i);
+                continue;
+            }
+            if !auto {
+                self.offensives[i]
+                    .targets
+                    .retain(|&p| state.owner(p) == def);
+                if self.offensives[i].targets.is_empty() {
+                    self.offensives.remove(i);
+                    continue;
+                }
+            }
+            let pool: &[u32] = if auto {
+                owned.get(&def).map(Vec::as_slice).unwrap_or(&[])
+            } else {
+                &self.offensives[i].targets
+            };
+            let touches = |p: u32| {
+                graph.next[p as usize]
+                    .iter()
+                    .copied()
+                    .find(|&q| state.owner(q) == att)
+            };
+            // only land next to ours can be attacked: no jumping over water
+            let mut reach: Vec<(u32, u32)> = pool
+                .iter()
+                .copied()
+                .filter(|&p| state.owner(p) == def)
+                .filter_map(|p| touches(p).map(|from| (p, from)))
+                .collect();
+
+            let focus = if !auto {
+                1.45
+            } else if self
+                .offensives
+                .iter()
+                .any(|o| !o.auto && o.attacker == att && o.defender == def)
+            {
+                // the army is busy with the drawn offensive
+                0.7
+            } else {
+                1.0
+            };
+            let ratio = self.committed(att, def) * focus / (self.holding(def, att) + 0.5);
+            let f = &self.forces[att as usize];
+            let mobility = (1.0
+                + ((f.tanks + f.e_tanks) / (f.troops / 200.0 + 1.0)).min(1.0) * 0.6
+                + f.bonus(Effect::Speed) * 0.6)
+                .min(2.0);
+            let speed = if ratio < BREAKTHROUGH || f.troops < 500.0 {
+                0.0
+            } else {
+                ADVANCE * (ratio - 0.62).min(1.6) * mobility
+            };
+            if !reach.is_empty() && def != NO_COUNTRY {
+                contact.insert(pair(att, def));
+            }
+            if reach.is_empty() || speed <= 0.0 {
+                if !auto {
+                    self.offensives[i].stalled += weeks;
+                    if self.offensives[i].stalled > STALL_LIMIT {
+                        tick.events.push(Event::OffensiveFailed {
+                            attacker: att,
+                            defender: def,
+                        });
+                        self.offensives.remove(i);
+                        continue;
+                    }
+                }
+                i += 1;
+                continue;
+            }
+            self.offensives[i].stalled = 0.0;
+            advancing.insert((att, def));
+
+            // finish what was started, then head for the target
+            let goal = self.offensives[i].origin;
+            let done = |p: u32| {
+                self.front
+                    .iter()
+                    .find(|f| f.province == p && f.attacker == att)
+                    .map(|f| f.progress)
+                    .unwrap_or(0.0)
+            };
+            let far = |p: u32| {
+                let l = pack.provinces[p as usize].label;
+                (l[0] - goal[0]).hypot(l[1] - goal[1])
+            };
+            reach.sort_by(|a, b| {
+                done(b.0)
+                    .total_cmp(&done(a.0))
+                    .then(far(a.0).total_cmp(&far(b.0)))
+                    .then(a.0.cmp(&b.0))
+            });
+            reach.truncate(FRONT_WIDTH);
+            let share = speed * weeks / (reach.len() as f32).sqrt();
+            for (p, from) in reach {
+                let capital =
+                    def != NO_COUNTRY && province_contains(pack, p, self.capitals[def as usize]);
+                let need = (pack.provinces[p as usize].area_km2 + 1500.0)
+                    * if capital { 2.5 } else { 1.0 };
+                let k = match self
+                    .front
+                    .iter()
+                    .position(|f| f.province == p && f.attacker == att)
+                {
+                    Some(k) => k,
+                    None => {
+                        let a = pack.provinces[from as usize].label;
+                        let b = pack.provinces[p as usize].label;
+                        let d = [b[0] - a[0], b[1] - a[1]];
+                        let len = d[0].hypot(d[1]).max(1e-4);
+                        self.front.push(Front {
+                            province: p,
+                            attacker: att,
+                            progress: 0.0,
+                            dir: [d[0] / len, d[1] / len],
+                        });
+                        self.front.len() - 1
+                    }
+                };
+                pushed.insert((p, att));
+                self.front[k].progress += share / need;
+                if self.front[k].progress >= 1.0 {
+                    self.front.remove(k);
+                    state.owners[p as usize] = att;
+                    tick.changed.push(p);
+                    if def != NO_COUNTRY {
+                        lost_land.insert(def, att);
+                    }
+                }
+            }
+            i += 1;
+        }
+
+        // ground that is no longer being pushed is slowly won back
+        for f in &mut self.front {
+            if !pushed.contains(&(f.province, f.attacker)) {
+                f.progress -= weeks * 0.04;
+            }
+        }
+        let wars = &self.wars;
+        self.front.retain(|f| {
+            let owner = state.owner(f.province);
+            f.progress > 0.0
+                && owner != f.attacker
+                && (owner == NO_COUNTRY || wars.iter().any(|w| w.involves(f.attacker, owner)))
+        });
+
+        self.casualties(&contact, &advancing, weeks);
+        self.mobilise(weeks);
+        self.surrenders(pack, state, &lost_land, &graph, tick);
+    }
+
+    /// Losses depend on how strong the other side is, so a small army can
+    /// never grind down a far bigger one. Attacking costs more.
+    fn casualties(
+        &mut self,
+        contact: &HashSet<(CountryId, CountryId)>,
+        advancing: &HashSet<(CountryId, CountryId)>,
+        weeks: f32,
+    ) {
+        for n in 0..self.wars.len() {
+            let (a, b) = (self.wars[n].a, self.wars[n].b);
+            if !contact.contains(&pair(a, b)) {
+                continue;
+            }
+            let pa = self.committed(a, b);
+            let pb = self.committed(b, a);
+            // storming a defence costs more than holding it
+            let cost = |side: (CountryId, CountryId)| {
+                if advancing.contains(&side) {
+                    DEFENCE
+                } else if advancing.contains(&(side.1, side.0)) {
+                    0.4
+                } else {
+                    1.0
+                }
+            };
+            let engaged = |own: f32, foe: f32| foe.min(own * 4.0 + 5.0);
+            let lose = |f: &mut Forces, enemy_power: f32| -> f32 {
+                let fallen = enemy_power * LOSSES_PER_POWER * weeks;
+                let before = f.troops;
+                f.bleed((fallen / f.troops.max(1.0)).min(0.06 * weeks.max(0.05)));
+                before - f.troops
+            };
+            let lost_a = lose(&mut self.forces[a as usize], engaged(pa, pb) * cost((a, b)));
+            let lost_b = lose(&mut self.forces[b as usize], engaged(pb, pa) * cost((b, a)));
+            let now = self.weeks;
+            let w = &mut self.wars[n];
+            w.losses_a += lost_a;
+            w.losses_b += lost_b;
+            if advancing.contains(&(a, b)) || advancing.contains(&(b, a)) {
+                w.last = now;
+            }
+        }
+    }
+
+    /// A country that has been attacked calls up its people.
+    fn mobilise(&mut self, weeks: f32) {
+        let attacked: HashSet<CountryId> = self.wars.iter().map(|w| w.b).collect();
+        for c in attacked {
+            let Some(f) = self.forces.get_mut(c as usize) else {
+                continue;
+            };
+            // up to 2% of the people, or 40% more than the standing army
+            let goal = (f.population * 20_000.0).max(f.initial_troops * 1.4);
+            if f.troops < goal {
+                f.troops = (f.troops + f.population * 500.0 * weeks).min(goal);
+            }
+        }
+    }
+
+    /// A country gives up only when nearly beaten: three quarters of its land
+    /// gone, or more than half together with the capital, or no army left.
+    fn surrenders(
+        &mut self,
+        pack: &WorldPack,
+        state: &mut MapState,
+        lost_land: &HashMap<CountryId, CountryId>,
+        graph: &Graph,
+        tick: &mut Tick,
+    ) {
+        let area = areas(pack, state);
+        let mut beaten: Vec<(CountryId, CountryId)> = Vec::new();
+        for (&c, &victor) in lost_land {
+            let i = c as usize;
+            let kept = area.get(i).copied().unwrap_or(0.0)
+                / self.initial_area.get(i).copied().unwrap_or(0.0).max(1.0);
+            let capital_lost = crate::rules::province_at(pack, self.capitals[i])
+                .map(|p| state.owner(p) != c)
+                .unwrap_or(false);
+            if kept < 0.25 || capital_lost && kept < 0.45 {
+                beaten.push((c, victor));
+            }
+        }
+        for w in &self.wars {
+            for (c, victor) in [(w.a, w.b), (w.b, w.a)] {
+                let f = &self.forces[c as usize];
+                if f.initial_troops > 0.0 && f.troops < f.initial_troops * 0.02 {
+                    beaten.push((c, victor));
+                }
+            }
+        }
+        beaten.sort_unstable();
+        for (country, victor) in beaten {
+            let had = self.at_war(country, victor);
+            self.capitulate(state, country, victor, tick);
+            if had && victor == self.player {
+                self.coalition(state, graph, tick);
+            }
+        }
+    }
+
+    /// Neighbours grow afraid of a player who swallows countries.
+    fn coalition(&mut self, state: &MapState, graph: &Graph, tick: &mut Tick) {
+        let me = self.player;
+        let mut neighbours: Vec<CountryId> = Vec::new();
+        for (p, &o) in state.owners.iter().enumerate() {
+            if o != me {
+                continue;
+            }
+            for &q in &graph.next[p] {
+                let n = state.owner(q);
+                if n != me && n != NO_COUNTRY && !self.at_war(me, n) && !neighbours.contains(&n) {
+                    neighbours.push(n);
+                }
+            }
+        }
+        neighbours.sort_unstable();
+        let mut joined = 0;
+        for n in neighbours {
+            let serious = self.power_against(n, me) > self.power_against(me, n) * 0.25;
+            if joined < 2 && serious && self.random() < 0.35 && self.declare_war(n, me) {
+                joined += 1;
+                tick.events.push(Event::WarDeclared { by: n, on: me });
+            }
+        }
+    }
+
+    /// Move landings along and put ashore the ones that are ready.
+    pub(crate) fn run_landings(
+        &mut self,
+        pack: &WorldPack,
+        state: &mut MapState,
+        weeks: f32,
+        tick: &mut Tick,
+    ) {
+        if self.landings.is_empty() {
+            return;
+        }
+        for l in &mut self.landings {
+            l.weeks_left -= weeks;
+        }
+        let (ready, waiting): (Vec<Landing>, Vec<Landing>) = std::mem::take(&mut self.landings)
+            .into_iter()
+            .partition(|l| l.weeks_left <= 0.0);
+        self.landings = waiting;
+        if ready.is_empty() {
+            return;
+        }
+        let graph = Graph::build(pack);
+        for l in ready {
+            let (att, def) = (l.attacker, l.defender);
+            if def != NO_COUNTRY && !self.at_war(att, def) {
+                continue;
+            }
+            let mut targets: Vec<u32> = l
+                .targets
+                .iter()
+                .copied()
+                .filter(|&p| state.owner(p) == def)
+                .collect();
+            let far = |p: u32| {
+                let q = pack.provinces[p as usize].label;
+                (q[0] - l.at[0]).hypot(q[1] - l.at[1])
+            };
+            let beach = targets
+                .iter()
+                .copied()
+                .filter(|&p| graph.coast[p as usize])
+                .min_by(|&a, &b| far(a).total_cmp(&far(b)));
+            // coming from the sea is the hardest attack of all
+            let success =
+                beach.is_some() && self.committed(att, def) > self.holding(def, att) * 0.7;
+            if let (true, Some(beach)) = (success, beach) {
+                state.owners[beach as usize] = att;
+                tick.changed.push(beach);
+                targets.retain(|&p| p != beach);
+                if !targets.is_empty() {
+                    self.offensives.push(Offensive {
+                        attacker: att,
+                        defender: def,
+                        targets,
+                        progress: 0.0,
+                        stalled: 0.0,
+                        origin: l.at,
+                        auto: false,
+                    });
+                }
+            } else {
+                self.forces[att as usize].bleed(0.03);
+            }
+            tick.events.push(Event::Landed {
+                attacker: att,
+                defender: def,
+                success,
+            });
+        }
+    }
+}

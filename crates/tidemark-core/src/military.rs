@@ -592,7 +592,7 @@ impl Forces {
         self.e_tanks *= 1.0 - share * 1.1 * armour;
         self.aircraft *= 1.0 - share * 0.6;
         // drones are ammunition: they are used up fast
-        self.drones *= 1.0 - (share * 3.0).min(0.8);
+        self.drones *= 1.0 - (share * 1.3).min(0.5);
     }
 
     /// Strength in a fight against `enemy`.
@@ -606,28 +606,31 @@ impl Forces {
         // enemy FPV drones hunt armour
         let jam = self.reduced(Effect::Jam);
         let armour_count = self.tanks + self.e_tanks;
-        let hunted = (enemy.drones / (armour_count * 60.0 + 1.0)).min(1.0)
+        let hunted = (enemy.drones / (armour_count * 40.0 + 1.0)).min(1.0)
             * 0.55
             * jam
             * self.reduced(Effect::DroneArmour);
-        let armour = (self.tanks * 0.12 * fuel + self.e_tanks * 0.13 * power)
+        let armour = (self.tanks * 0.1 * fuel + self.e_tanks * 0.11 * power)
             * (1.0 + self.bonus(Effect::Tank))
             * (1.0 - hunted);
 
         let air_power = self.aircraft * (1.0 + self.bonus(Effect::Air)) * fuel;
-        let air = air_power * 0.3;
+        let air = air_power * 0.12;
 
         let jammed = enemy.bonus(Effect::Jam).min(0.9) * self.reduced(Effect::JamResist);
+        // each soldier can fly only so many: beyond that extra drones add little
+        let crewed = self.drones.min(self.troops * 0.6);
+        let usable = crewed + (self.drones - crewed) * 0.2;
         let drones =
-            self.drones / 1000.0 * 1.6 * (1.0 + self.bonus(Effect::Drone)) * (1.0 - jammed) * power;
+            usable / 1000.0 * 3.0 * (1.0 + self.bonus(Effect::Drone)) * (1.0 - jammed) * power;
 
-        // control of the sky: without aircraft the army fights at half strength
+        // control of the sky: without aircraft the army fights much worse
         let theirs = enemy.aircraft * (1.0 + enemy.bonus(Effect::Air)) * enemy.fuel_factor();
         let sky = if air_power + theirs < 1.0 {
             1.0
         } else {
             let share = air_power / (air_power + theirs);
-            let mut m = 0.5 + share * 0.9;
+            let mut m = 0.7 + share * 0.6;
             // balanced skies give no bonus either way
             if (share - 0.5).abs() < 0.05 {
                 m = 1.0;
@@ -809,8 +812,8 @@ mod tests {
         let without = army(100_000.0, 500.0, 0.0);
         let a = with.strength(&without);
         let b = without.strength(&with);
-        assert!(a.sky > 1.3 && b.sky < 0.55, "{a:?} {b:?}");
-        assert!(a.total > b.total * 2.5);
+        assert!(a.sky > 1.25 && b.sky < 0.75, "{a:?} {b:?}");
+        assert!(a.total > b.total * 1.8);
     }
 
     #[test]
@@ -842,6 +845,19 @@ mod tests {
             assert!(f.money >= before.0 && f.fuel >= before.1 && f.energy >= before.2);
             assert_eq!(f.troops, before.3);
         }
+    }
+
+    #[test]
+    fn drones_matter() {
+        let without = army(800_000.0, 1000.0, 200.0);
+        let mut with = without.clone();
+        with.drones = 400_000.0;
+        let enemy = army(1_200_000.0, 5000.0, 2000.0);
+        let a = without.strength(&enemy).total;
+        let b = with.strength(&enemy).total;
+        assert!(b > a * 1.7, "{a} {b}");
+        // and they hurt the enemy's tanks
+        assert!(enemy.strength(&with).armour < enemy.strength(&without).armour * 0.7);
     }
 
     #[test]
