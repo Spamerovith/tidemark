@@ -31,7 +31,12 @@ pub enum Action {
     OpenScience,
     ClosePanel,
     Buy(u8),
+    /// Start or cancel research of a technology.
     Research(u8),
+    ResearchTab(u8),
+    SelectTech(u8),
+    ArmyTab(u8),
+    Build(u8),
     // editor
     NewCountry,
     CycleColor,

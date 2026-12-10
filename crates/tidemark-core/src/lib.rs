@@ -20,3 +20,4 @@ pub mod save;
 pub mod scenario;
 pub mod split;
 pub mod state;
+pub mod tech;

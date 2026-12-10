@@ -2,7 +2,7 @@
 //! research sheets, scenario list, game result and the line under the finger.
 
 use taffy::prelude::*;
-use tidemark_core::military::{Forces, Tech, Unit, TECHS, UNITS};
+use tidemark_core::military::{Building, Flows, Forces, Unit, BUILDINGS, MAX_BUILDINGS, UNITS};
 use tidemark_core::rules::{Difficulty, Goal, Outcome, PlayState};
 use tidemark_core::scenario::SCENARIOS;
 use tidemark_core::state::CountryId;
@@ -56,6 +56,15 @@ fn money(bn: f32) -> String {
     s.replace('.', ",")
 }
 
+/// "+1,2 млрд" or "−300 млн".
+fn signed(x: f32, magnitude: &str) -> String {
+    format!("{}{magnitude}", if x < 0.0 { "−" } else { "+" })
+}
+
+fn decimal(x: f32) -> String {
+    format!("{x:.1}").replace('.', ",")
+}
+
 pub fn unit_name(u: Unit) -> &'static str {
     tr(match u {
         Unit::Troops => "unit.troops",
@@ -74,34 +83,6 @@ fn unit_about(u: Unit) -> &'static str {
         Unit::Aircraft => "unit.aircraft_about",
         Unit::Drones => "unit.drones_about",
     })
-}
-
-fn tech_key(t: Tech) -> &'static str {
-    match t {
-        Tech::Fpv => "fpv",
-        Tech::DroneSwarm => "swarm",
-        Tech::BetterTanks => "tanks",
-        Tech::ElectricTank => "etank",
-        Tech::ActiveProtection => "aps",
-        Tech::StealthJets => "stealth",
-        Tech::AirDefence => "airdef",
-        Tech::ElectronicWarfare => "ew",
-        Tech::Nuclear => "nuclear",
-        Tech::SyntheticFuel => "synth",
-        Tech::FieldMedicine => "medicine",
-        Tech::Logistics => "logistics",
-        Tech::ArmsIndustry => "industry",
-        Tech::Satellites => "satellites",
-        Tech::Fortifications => "forts",
-    }
-}
-
-pub fn tech_name(t: Tech) -> String {
-    tr(&format!("tech.{}", tech_key(t))).to_string()
-}
-
-fn tech_about(t: Tech) -> String {
-    tr(&format!("tech.{}_about", tech_key(t))).to_string()
 }
 
 /// One line about a country's army, for the province card.
@@ -140,8 +121,9 @@ pub fn resource_plate(ui: &Ui, v: &View) -> Option<El> {
             trf("goal.last", &[&alive.to_string()])
         }
     };
-    let fuel = (f.fuel / f.max_fuel() * 100.0).round() as u32;
-    let power = (f.power_factor() * 100.0).round() as u32;
+    let balance = flows.income - flows.upkeep;
+    let fuel_balance = flows.fuel_in - flows.fuel_out;
+    let power_balance = flows.power_have - flows.power_need;
     let mut e = El::col()
         .abs(Some(ui.insets[0] + 72.0), None, None, Some(16.0))
         .width(250.0)
@@ -150,22 +132,39 @@ pub fn resource_plate(ui: &Ui, v: &View) -> Option<El> {
         .gap(4.0)
         .on(Action::OpenArmy)
         .child(El::text(army_line(f), 12.0, 800, theme::TEXT).wrap())
-        .child(
-            El::text(
-                trf(
-                    "army.resources",
-                    &[&money(f.money), &fuel.to_string(), &power.to_string()],
-                ),
-                11.0,
-                700,
-                if flows.fuel_out > flows.fuel_in && fuel < 25 {
-                    theme::DANGER
-                } else {
-                    theme::TEXT
-                },
-            )
-            .wrap(),
-        )
+        .child(El::text(
+            trf(
+                "plate.money",
+                &[&money(f.money), &signed(balance, &money(balance.abs()))],
+            ),
+            11.0,
+            700,
+            theme::TEXT,
+        ))
+        .child(El::text(
+            trf(
+                "plate.fuel",
+                &[
+                    &short(f.fuel),
+                    &signed(fuel_balance, &short(fuel_balance.abs())),
+                ],
+            ),
+            11.0,
+            700,
+            theme::TEXT,
+        ))
+        .child(El::text(
+            trf(
+                "plate.power",
+                &[
+                    &short(f.energy),
+                    &signed(power_balance, &decimal(power_balance.abs())),
+                ],
+            ),
+            11.0,
+            700,
+            theme::TEXT,
+        ))
         .child(El::text(goal, 11.0, 600, theme::TEXT_DIM).wrap());
     for enemy in play.enemies(play.player).into_iter().take(3) {
         if let Some(w) = play.war(play.player, enemy) {
@@ -270,215 +269,206 @@ fn with_backdrop(v: &View, k: f32, sheet: El) -> El {
     full(v.size).child(backdrop(v.size, k)).child(sheet)
 }
 
-/// Buy troops and equipment; see what they cost to keep.
+fn tab_button(label: &str, active: bool, a: Action) -> El {
+    El::row()
+        .height(36.0)
+        .center()
+        .grow()
+        .solid(if active { theme::ACCENT } else { theme::BUTTON }, 11.0)
+        .on(a)
+        .child(El::text(
+            label,
+            13.0,
+            800,
+            if active {
+                theme::ACCENT_INK
+            } else {
+                theme::TEXT
+            },
+        ))
+}
+
+/// A list entry with a name, an explanation and a buy button.
+fn shop_row(name: String, about: &str, button: String, can: bool, a: Action) -> El {
+    El::col()
+        .pad(7.0, 12.0, 7.0, 12.0)
+        .gap(4.0)
+        .solid(theme::BUTTON, 14.0)
+        .child(El::text(name, 14.0, 800, theme::TEXT))
+        .child(El::text(about, 11.0, 600, ABOUT).wrap())
+        .child(
+            El::row()
+                .height(32.0)
+                .center()
+                .solid(if can { theme::ACCENT } else { theme::BUTTON }, 10.0)
+                .on(a)
+                .child(El::text(
+                    button,
+                    12.0,
+                    800,
+                    if can {
+                        theme::ACCENT_INK
+                    } else {
+                        theme::TEXT_DIM
+                    },
+                )),
+        )
+}
+
+/// Money, fuel and electricity with the weekly growth of each.
+fn balance_lines(f: &Forces, flows: &Flows) -> Vec<El> {
+    let line = |text: String| El::text(text, 12.0, 700, theme::TEXT).wrap();
+    let m = flows.income - flows.upkeep;
+    let fu = flows.fuel_in - flows.fuel_out;
+    let p = flows.power_have - flows.power_need;
+    let mut lines = vec![
+        line(trf(
+            "army.money",
+            &[
+                &money(f.money),
+                &money(flows.income),
+                &money(flows.upkeep),
+                &signed(m, &money(m.abs())),
+            ],
+        )),
+        line(trf(
+            "army.fuel",
+            &[
+                &short(f.fuel),
+                &short(flows.fuel_in),
+                &short(flows.fuel_out),
+                &signed(fu, &short(fu.abs())),
+            ],
+        )),
+        line(trf(
+            "army.power",
+            &[
+                &short(f.energy),
+                &decimal(flows.power_have),
+                &decimal(flows.power_need),
+                &signed(p, &decimal(p.abs())),
+            ],
+        )),
+    ];
+    // too many vehicles for the supply
+    let worst = f.fuel_factor().min(f.power_factor());
+    if worst < 0.99 {
+        lines.push(
+            El::text(
+                trf("army.short", &[&format!("{:.0}", worst * 100.0)]),
+                11.0,
+                700,
+                theme::DANGER,
+            )
+            .wrap(),
+        );
+    }
+    lines
+}
+
+/// Buy troops and equipment, or build up the economy that feeds them.
 pub fn army_sheet(ui: &Ui, v: &View, k: f32) -> El {
     let (sh, left, _) = sheet(v.size, 400.0, k);
     let mut sh = sh.pad(14.0, 14.0, 14.0, 14.0).gap(7.0);
-    sh = sh.child(title(tr("army.title")));
+    sh = sh.child(
+        El::row()
+            .gap(8.0)
+            .child(tab_button(
+                tr("army.title"),
+                ui.army_tab == 0,
+                Action::ArmyTab(0),
+            ))
+            .child(tab_button(
+                tr("economy.title"),
+                ui.army_tab == 1,
+                Action::ArmyTab(1),
+            )),
+    );
     let play = v.session.and_then(|s| s.play.as_ref());
     let Some((play, f)) = play.and_then(|p| Some((p, p.forces.get(p.player as usize)?))) else {
         return with_backdrop(v, k, sh.abs(Some(panel_top(ui, k)), None, None, Some(left)));
     };
     let flows = f.flows(play.fighting(play.player));
-    sh = sh
-        .child(
-            El::text(
-                trf(
-                    "army.money",
-                    &[&money(f.money), &money(flows.income), &money(flows.upkeep)],
+    sh = sh.children(balance_lines(f, &flows));
+    if ui.army_tab == 1 {
+        for (i, &b) in BUILDINGS.iter().enumerate() {
+            let (name, about, gain) = match b {
+                Building::Factory => (
+                    "economy.factory",
+                    "economy.factory_about",
+                    money(f.output(b)),
                 ),
-                12.0,
-                700,
-                theme::TEXT,
-            )
-            .wrap(),
-        )
-        .child(
-            El::text(
-                trf(
-                    "army.fuel",
-                    &[
-                        &short(f.fuel),
-                        &short(flows.fuel_in),
-                        &short(flows.fuel_out),
-                    ],
+                Building::Refinery => (
+                    "economy.refinery",
+                    "economy.refinery_about",
+                    short(f.output(b)),
                 ),
-                12.0,
-                700,
-                if flows.fuel_out > flows.fuel_in {
-                    theme::DANGER
-                } else {
-                    theme::TEXT
-                },
-            )
-            .wrap(),
-        )
-        .child(
-            El::text(
-                trf(
-                    "army.power",
-                    &[
-                        &format!("{:.1}", flows.power_have).replace('.', ","),
-                        &format!("{:.1}", flows.power_need).replace('.', ","),
-                    ],
-                ),
-                12.0,
-                700,
-                if flows.power_need > flows.power_have {
-                    theme::DANGER
-                } else {
-                    theme::TEXT
-                },
-            )
-            .wrap(),
-        );
-    // how the army compares with the first enemy
-    if let Some(enemy) = play.enemies(play.player).first().copied() {
-        let none = Forces::default();
-        let e = play.forces.get(enemy as usize).unwrap_or(&none);
-        let mine = f.strength(e);
-        let theirs = e.strength(f);
-        let name = v.session.map(|s| s.country_name(enemy)).unwrap_or("");
-        sh = sh.child(
-            El::text(
-                trf(
-                    "army.compare",
-                    &[
-                        &short(mine.total),
-                        name,
-                        &short(theirs.total),
-                        &format!("{:.0}", (mine.sky - 1.0) * 100.0),
-                    ],
-                ),
-                12.0,
-                700,
-                if mine.total < theirs.total {
-                    ENEMY
-                } else {
-                    theme::ACCENT
-                },
-            )
-            .wrap(),
-        );
-    }
-    for (i, &u) in UNITS.iter().enumerate() {
-        let locked = u.requires().filter(|&t| !f.has(t));
-        let can = locked.is_none()
-            && f.money >= f.price(u)
-            && (u != Unit::Troops || f.manpower >= u.batch());
-        let button = match locked {
-            Some(t) => trf("army.locked", &[&tech_name(t)]),
-            None => trf("army.buy", &[&short(u.batch()), &money(f.price(u))]),
-        };
-        sh = sh.child(
-            El::col()
-                .pad(7.0, 12.0, 7.0, 12.0)
-                .gap(4.0)
-                .solid(theme::BUTTON, 14.0)
-                .child(El::text(
-                    format!("{}: {}", unit_name(u), full_number(f.count(u))),
-                    14.0,
-                    800,
-                    theme::TEXT,
-                ))
-                .child(El::text(unit_about(u), 11.0, 600, ABOUT).wrap())
-                .child(
-                    El::row()
-                        .height(32.0)
-                        .center()
-                        .solid(if can { theme::ACCENT } else { theme::BUTTON }, 10.0)
-                        .on(Action::Buy(i as u8))
-                        .child(El::text(
-                            button,
-                            12.0,
-                            800,
-                            if can {
-                                theme::ACCENT_INK
-                            } else {
-                                theme::TEXT_DIM
-                            },
-                        )),
-                ),
-        );
-    }
-    sh = sh.child(primary_btn(
-        Icon::Check,
-        tr("settings.close"),
-        44.0,
-        Action::ClosePanel,
-    ));
-    with_backdrop(v, k, sh.abs(Some(panel_top(ui, k)), None, None, Some(left)))
-}
-
-/// The research list: what is running and what can be started.
-pub fn science_sheet(ui: &Ui, v: &View, k: f32) -> El {
-    let (sh, left, _) = sheet(v.size, 400.0, k);
-    let mut sh = sh.pad(14.0, 14.0, 14.0, 14.0).gap(6.0);
-    sh = sh.child(title(tr("science.title")));
-    let play = v.session.and_then(|s| s.play.as_ref());
-    if let Some((play, f)) = play.and_then(|p| Some((p, p.forces.get(p.player as usize)?))) {
-        let done: Vec<String> = TECHS
-            .iter()
-            .filter(|&&t| f.has(t))
-            .map(|&t| tech_name(t))
-            .collect();
-        if !done.is_empty() {
+                Building::PowerPlant => {
+                    ("economy.plant", "economy.plant_about", decimal(f.output(b)))
+                }
+            };
+            let price = f.building_price(b);
+            sh = sh.child(shop_row(
+                format!("{}: {:.0}", tr(name), f.built(b)),
+                &trf(about, &[&gain]),
+                trf("economy.build", &[&money(price)]),
+                f.money >= price && f.built(b) < MAX_BUILDINGS,
+                Action::Build(i as u8),
+            ));
+        }
+        sh = sh.child(El::text(tr("economy.hint"), 11.0, 600, ABOUT).wrap());
+    } else {
+        // how the army compares with the first enemy
+        if let Some(enemy) = play.enemies(play.player).first().copied() {
+            let none = Forces::default();
+            let e = play.forces.get(enemy as usize).unwrap_or(&none);
+            let mine = f.strength(e);
+            let theirs = e.strength(f);
+            let name = v.session.map(|s| s.country_name(enemy)).unwrap_or("");
             sh = sh.child(
                 El::text(
-                    trf("science.done", &[&done.join(", ")]),
-                    11.0,
-                    600,
-                    theme::ACCENT,
+                    trf(
+                        "army.compare",
+                        &[
+                            &short(mine.total),
+                            name,
+                            &short(theirs.total),
+                            &format!("{:.0}", (mine.sky - 1.0) * 100.0),
+                        ],
+                    ),
+                    12.0,
+                    700,
+                    if mine.total < theirs.total {
+                        ENEMY
+                    } else {
+                        theme::ACCENT
+                    },
                 )
                 .wrap(),
             );
         }
-        let year = play.year();
-        let mut open: Vec<(usize, Tech)> = TECHS
-            .iter()
-            .copied()
-            .enumerate()
-            .filter(|&(_, t)| f.can_research(t, year))
-            .collect();
-        // the running one first, then the cheapest
-        open.sort_by(|a, b| {
-            (f.researching != Some(a.1))
-                .cmp(&(f.researching != Some(b.1)))
-                .then(a.1.cost().total_cmp(&b.1.cost()))
-        });
-        if open.is_empty() {
-            sh = sh.child(El::text(tr("science.nothing"), 13.0, 700, theme::TEXT_DIM).wrap());
-        }
-        for (i, t) in open.into_iter().take(7) {
-            let running = f.researching == Some(t);
-            let left_points = t.cost() - if running { f.research_points } else { 0.0 };
-            let weeks = (left_points / f.research_rate()).ceil().max(1.0) as u32;
-            let status = if running {
-                trf("science.running", &[&weeks.to_string()])
-            } else {
-                trf("science.weeks", &[&weeks.to_string()])
+        for (i, &u) in UNITS.iter().enumerate() {
+            let locked = u.requires().filter(|&t| !f.has(t));
+            let full_up = f.room(u) < 1.0;
+            let can = locked.is_none()
+                && !full_up
+                && f.money >= f.price(u)
+                && (u != Unit::Troops || f.manpower >= u.batch().min(f.room(u)));
+            let button = match locked {
+                Some(t) => trf("army.locked", &[t.info().name]),
+                None if full_up => tr("army.full").to_string(),
+                None => trf("army.buy", &[&short(u.batch()), &money(f.price(u))]),
             };
-            let mut row = El::col()
-                .pad(7.0, 12.0, 7.0, 12.0)
-                .gap(2.0)
-                .solid(theme::BUTTON, 14.0)
-                .border(
-                    1.0,
-                    if running {
-                        theme::ACCENT
-                    } else {
-                        theme::BUTTON_BORDER
-                    },
-                )
-                .on(Action::Research(i as u8))
-                .child(El::text(
-                    format!("{} · {status}", tech_name(t)),
-                    13.0,
-                    800,
-                    if running { theme::ACCENT } else { theme::TEXT },
-                ));
-            row = row.child(El::text(tech_about(t), 11.0, 600, ABOUT).wrap());
-            sh = sh.child(row);
+            sh = sh.child(shop_row(
+                trf(
+                    "army.count",
+                    &[unit_name(u), &full_number(f.count(u)), &short(f.limit(u))],
+                ),
+                unit_about(u),
+                button,
+                can,
+                Action::Buy(i as u8),
+            ));
         }
     }
     sh = sh.child(primary_btn(

@@ -5,6 +5,7 @@
 
 use tidemark::actions::Action;
 use tidemark::headless::Headless;
+use tidemark_core::military::Tech;
 use tidemark_core::split::Stroke;
 
 fn setup() -> Option<Headless> {
@@ -102,9 +103,27 @@ fn full_game_flow() {
     h.action(Action::Buy(0));
     assert!(troops(&h) > before_buy);
     h.action(Action::ClosePanel);
+    // the research screen: pick a tank, start it, look at the other branches
     h.action(Action::OpenScience);
-    h.action(Action::Research(11)); // electronic warfare needs FPV, which France has
-    shot(&mut h, "15-science");
+    h.action(Action::SelectTech(Tech::ElectricTank as u8));
+    h.action(Action::Research(Tech::ElectricTank as u8));
+    let running = |h: &Headless| {
+        let s = h.core.session.as_ref().unwrap();
+        s.play.as_ref().unwrap().forces[fra as usize]
+            .progress(Tech::ElectricTank)
+            .is_some()
+    };
+    assert!(running(&h));
+    shot(&mut h, "15-science-tanks");
+    h.action(Action::SelectTech(Tech::Reforms as u8));
+    h.action(Action::Research(Tech::Reforms as u8));
+    shot(&mut h, "15b-science-economy");
+    h.action(Action::ClosePanel);
+    h.action(Action::OpenArmy);
+    h.action(Action::ArmyTab(1));
+    h.action(Action::Build(0));
+    shot(&mut h, "15c-economy");
+    h.action(Action::ArmyTab(0));
     h.action(Action::ClosePanel);
 
     // circle a piece of Germany: out from home, around, and back

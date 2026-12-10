@@ -12,11 +12,13 @@ use crate::app_play::{Drawing, Wave};
 use crate::camera::Camera;
 use crate::game::{Mode, Session, Settings, Tool, World};
 use crate::play_ui;
+use crate::research_ui;
 use crate::strings::{group_digits, provinces_word, tr, trf};
 use crate::ui::icons::{Icon, IconCache};
 use crate::ui::layout::{self, Content, El, Hit, Visual};
 use crate::ui::text::TextSys;
 use crate::ui::{rgb8, theme, Layer, Quad, Rgba};
+use tidemark_core::tech::Tech;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -60,6 +62,11 @@ pub struct Ui {
     pub insets: [f32; 4],
     /// "Continue" line for the menu (None = no save).
     pub continue_line: Option<String>,
+    /// Open branch of the research screen and the chosen technology.
+    pub research_tab: u8,
+    pub research_pick: Option<Tech>,
+    /// Army screen: 0 troops, 1 economy.
+    pub army_tab: u8,
 }
 
 impl Ui {
@@ -77,6 +84,9 @@ impl Ui {
             toast: None,
             insets: [0.0; 4],
             continue_line: None,
+            research_tab: 0,
+            research_pick: None,
+            army_tab: 0,
         }
     }
 
@@ -725,7 +735,7 @@ pub fn build_overlay(ui: &Ui, v: &View, o: Overlay) -> El {
             root = play_ui::army_sheet(ui, v, k);
         }
         Overlay::Science => {
-            root = play_ui::science_sheet(ui, v, k);
+            root = research_ui::research_screen(ui, v, k);
         }
         Overlay::Pause => {
             let (sh, left, _) = sheet(v.size, 360.0, k);

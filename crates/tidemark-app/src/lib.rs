@@ -23,6 +23,7 @@ pub mod map_gfx;
 pub mod platform;
 pub mod play_ui;
 pub mod render;
+pub mod research_ui;
 pub mod screens;
 pub mod shell;
 pub mod strings;

@@ -233,6 +233,10 @@ impl Core {
             }
             Action::Buy(i) => self.buy(i as usize),
             Action::Research(i) => self.research(i as usize),
+            Action::ResearchTab(i) => self.ui.research_tab = i,
+            Action::SelectTech(i) => self.select_tech(i as usize),
+            Action::ArmyTab(i) => self.ui.army_tab = i,
+            Action::Build(i) => self.build(i as usize),
             Action::NewCountry => self.new_country(),
             Action::CycleColor => self.cycle_color(),
             Action::Annex => self.annex(),
@@ -391,7 +395,6 @@ impl Core {
                             | Overlay::About
                             | Overlay::Layers
                             | Overlay::Army
-                            | Overlay::Science
                     )
                 ) {
                     self.ui.pop();

@@ -1,7 +1,7 @@
 //! Drawing strokes, running the game clock and the editor's country tools.
 
 use tidemark_core::geom::P2;
-use tidemark_core::military::{TECHS, UNITS};
+use tidemark_core::military::{Tech, BUILDINGS, UNITS};
 use tidemark_core::pack::NO_COUNTRY;
 use tidemark_core::palette;
 use tidemark_core::rules::{AttackError, Event, Goal, Outcome, MAX_PROVINCES};
@@ -9,11 +9,12 @@ use tidemark_core::save::SaveGame;
 use tidemark_core::scenario;
 use tidemark_core::split::{self, Cut, Stroke};
 use tidemark_core::state::{Changed, CountryState, Edit};
+use tidemark_core::tech::CATEGORIES;
 
 use crate::app::Core;
 use crate::game::{self, Mode, Session, Tool};
 use crate::platform::{self, Sound};
-use crate::play_ui::{self, short};
+use crate::play_ui::short;
 use crate::screens::{Overlay, Screen};
 use crate::strings::{tr, trf};
 
@@ -298,7 +299,7 @@ impl Core {
                     news = Some(tr("war.failed").to_string());
                 }
                 Event::Researched { country, tech } if country == player => {
-                    news = Some(trf("science.ready", &[&play_ui::tech_name(tech)]));
+                    news = Some(trf("science.ready", &[tech.info().name]));
                 }
                 Event::Peace { a, b } if a == player || b == player => {
                     let other = if a == player { b } else { a };
@@ -415,14 +416,40 @@ impl Core {
         }
     }
 
+    /// Start or cancel research.
     pub fn research(&mut self, index: usize) {
-        let Some(&tech) = TECHS.get(index) else {
+        let Some(tech) = Tech::all().nth(index) else {
             return;
         };
         let Some(s) = &mut self.session else { return };
         let Some(play) = &mut s.play else { return };
         if play.research(tech) {
             s.dirty = true;
+        }
+    }
+
+    /// Show a technology's details (and its branch).
+    pub fn select_tech(&mut self, index: usize) {
+        let Some(tech) = Tech::all().nth(index) else {
+            return;
+        };
+        self.ui.research_pick = Some(tech);
+        let category = tech.info().category;
+        if let Some(i) = CATEGORIES.iter().position(|&c| c == category) {
+            self.ui.research_tab = i as u8;
+        }
+    }
+
+    pub fn build(&mut self, index: usize) {
+        let Some(&b) = BUILDINGS.get(index) else {
+            return;
+        };
+        let Some(s) = &mut self.session else { return };
+        let Some(play) = &mut s.play else { return };
+        if play.build(b) {
+            s.dirty = true;
+        } else {
+            self.ui.toast(tr("economy.no_money"));
         }
     }
 

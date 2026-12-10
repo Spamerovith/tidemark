@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::pack::{WorldPack, NO_COUNTRY};
 use crate::state::MapState;
+pub use crate::tech::{Effect, Tech, TREE};
 
 /// `(tag, population M, GDP $bn, troops k, tanks, aircraft, FPV drones,
 /// oil kbarrel/day, electricity TWh/year)`
@@ -177,90 +178,23 @@ impl Unit {
     }
 }
 
+/// Things a country can build to earn or produce more.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Tech {
-    Fpv,
-    DroneSwarm,
-    BetterTanks,
-    ElectricTank,
-    ActiveProtection,
-    StealthJets,
-    AirDefence,
-    ElectronicWarfare,
-    Nuclear,
-    SyntheticFuel,
-    FieldMedicine,
-    Logistics,
-    ArmsIndustry,
-    Satellites,
-    Fortifications,
+pub enum Building {
+    Factory,
+    Refinery,
+    PowerPlant,
 }
 
-pub const TECHS: [Tech; 15] = [
-    Tech::Fpv,
-    Tech::BetterTanks,
-    Tech::AirDefence,
-    Tech::Logistics,
-    Tech::ArmsIndustry,
-    Tech::FieldMedicine,
-    Tech::Fortifications,
-    Tech::Nuclear,
-    Tech::SyntheticFuel,
-    Tech::DroneSwarm,
-    Tech::ElectronicWarfare,
-    Tech::ElectricTank,
-    Tech::ActiveProtection,
-    Tech::StealthJets,
-    Tech::Satellites,
-];
+pub const BUILDINGS: [Building; 3] = [Building::Factory, Building::Refinery, Building::PowerPlant];
+/// The most of one kind a country can build.
+pub const MAX_BUILDINGS: f32 = 10.0;
 
-impl Tech {
-    fn bit(self) -> u32 {
-        1 << self as u32
-    }
-
-    /// Research points needed.
-    pub fn cost(self) -> f32 {
-        match self {
-            Tech::Fpv => 60.0,
-            Tech::DroneSwarm => 180.0,
-            Tech::BetterTanks => 90.0,
-            Tech::ElectricTank => 200.0,
-            Tech::ActiveProtection => 150.0,
-            Tech::StealthJets => 260.0,
-            Tech::AirDefence => 100.0,
-            Tech::ElectronicWarfare => 120.0,
-            Tech::Nuclear => 220.0,
-            Tech::SyntheticFuel => 140.0,
-            Tech::FieldMedicine => 70.0,
-            Tech::Logistics => 100.0,
-            Tech::ArmsIndustry => 130.0,
-            Tech::Satellites => 240.0,
-            Tech::Fortifications => 80.0,
-        }
-    }
-
-    pub fn requires(self) -> Option<Tech> {
-        match self {
-            Tech::DroneSwarm | Tech::ElectronicWarfare => Some(Tech::Fpv),
-            Tech::ElectricTank | Tech::ActiveProtection => Some(Tech::BetterTanks),
-            Tech::StealthJets => Some(Tech::AirDefence),
-            Tech::Satellites => Some(Tech::Logistics),
-            _ => None,
-        }
-    }
-
-    /// Earliest year the research can be started.
-    pub fn year(self) -> u32 {
-        match self {
-            Tech::Fpv | Tech::DroneSwarm | Tech::ElectronicWarfare => 2000,
-            Tech::ElectricTank => 2000,
-            Tech::ActiveProtection | Tech::StealthJets => 1980,
-            Tech::Satellites | Tech::Nuclear => 1945,
-            Tech::AirDefence => 1930,
-            _ => 1900,
-        }
-    }
+/// A technology being researched.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Project {
+    pub tech: Tech,
+    pub points: f32,
 }
 
 /// One country's armed forces and economy.
@@ -286,9 +220,22 @@ pub struct Forces {
     /// Electricity the army can use.
     pub power: f32,
     /// Bit set of finished research.
-    pub techs: u32,
+    pub techs: u64,
+    /// Research in progress, one per slot.
+    pub projects: Vec<Project>,
+    /// Single research of older saves.
     pub researching: Option<Tech>,
     pub research_points: f32,
+    /// Factories, refineries and power plants built during the game.
+    pub factories: f32,
+    pub refineries: f32,
+    pub plants: f32,
+    /// Stored electricity.
+    pub energy: f32,
+    /// Standing budget and fuel supply that keep the starting army running.
+    pub base_income: f32,
+    pub base_fuel: f32,
+    pub balanced: bool,
     /// Troops at the start (used to detect collapse).
     pub initial_troops: f32,
 }
@@ -325,33 +272,118 @@ impl Forces {
         self.techs |= t.bit();
     }
 
+    /// Sum of one effect over all finished research.
+    pub fn bonus(&self, e: Effect) -> f32 {
+        TREE.iter()
+            .filter(|i| self.has(i.tech))
+            .flat_map(|i| i.effects)
+            .filter(|(k, _)| *k == e)
+            .map(|(_, v)| v)
+            .sum()
+    }
+
+    /// `1 - bonus`, never below zero.
+    fn reduced(&self, e: Effect) -> f32 {
+        (1.0 - self.bonus(e)).max(0.0)
+    }
+
     /// Electricity: supply against demand.
     fn power_flow(&self) -> (f32, f32) {
-        let have = self.power * if self.has(Tech::Nuclear) { 1.4 } else { 1.0 };
+        let have = self.power * (1.0 + self.bonus(Effect::Power))
+            + self.plants * self.output(Building::PowerPlant);
         // FPV drones only need their batteries charged
-        let need = self.e_tanks * 0.12 + self.drones / 1000.0 * 0.05;
+        let need =
+            self.e_tanks * 0.12 * self.reduced(Effect::Battery) + self.drones / 1000.0 * 0.05;
         (have, need)
     }
 
-    pub fn flows(&self, at_war: bool) -> Flows {
-        let tempo: f32 = if at_war { 1.0 } else { 0.3 };
-        let logistics = if self.has(Tech::Logistics) { 0.8 } else { 1.0 };
-        let income = self.gdp * 0.022 / 52.0 * if at_war { 1.5 } else { 1.0 };
-        let upkeep = (self.troops / 10_000.0 * 0.0035
+    /// What one building of a kind adds per week.
+    pub fn output(&self, b: Building) -> f32 {
+        match b {
+            Building::Factory => self.gdp * 0.022 / 52.0 * 0.15 + 0.05,
+            Building::Refinery => self.gdp * 0.006 + self.oil * 0.04 + 8.0,
+            Building::PowerPlant => self.power * 0.1 + 3.0,
+        }
+    }
+
+    pub fn built(&self, b: Building) -> f32 {
+        match b {
+            Building::Factory => self.factories,
+            Building::Refinery => self.refineries,
+            Building::PowerPlant => self.plants,
+        }
+    }
+
+    /// Price of the next building, $bn.
+    pub fn building_price(&self, b: Building) -> f32 {
+        let base = self.gdp * 0.0014 + 0.15;
+        let kind = match b {
+            Building::Factory => 1.0,
+            Building::Refinery | Building::PowerPlant => 0.6,
+        };
+        base * kind * (1.0 + self.built(b) * 0.15)
+    }
+
+    pub fn build(&mut self, b: Building) -> bool {
+        let price = self.building_price(b);
+        if self.money < price || self.built(b) >= MAX_BUILDINGS {
+            return false;
+        }
+        self.money -= price;
+        match b {
+            Building::Factory => self.factories += 1.0,
+            Building::Refinery => self.refineries += 1.0,
+            Building::PowerPlant => self.plants += 1.0,
+        }
+        true
+    }
+
+    /// What the army would cost with unlimited supply.
+    fn upkeep_demand(&self, at_war: bool) -> f32 {
+        (self.troops / 10_000.0 * 0.0035
             + (self.tanks + self.e_tanks) / 50.0 * 0.002
             + self.aircraft / 10.0 * 0.006)
-            * tempo.max(0.6);
-        // imports cover what the economy can afford
-        let synth = if self.has(Tech::SyntheticFuel) {
-            self.gdp * 0.05 + 20.0
+            * if at_war { 1.0 } else { 0.6 }
+    }
+
+    /// Fuel the army wants in wartime.
+    fn fuel_demand(&self) -> f32 {
+        (self.tanks * 0.05 * self.reduced(Effect::TankFuel)
+            + self.aircraft * 0.35 * self.reduced(Effect::AirFuel)
+            + self.troops / 1000.0 * 0.04)
+            * self.reduced(Effect::FuelSave)
+    }
+
+    fn income(&self, at_war: bool) -> f32 {
+        (self.gdp * 0.022 / 52.0 * if at_war { 1.5 } else { 1.0 }
+            + self.base_income
+            + self.factories * self.output(Building::Factory))
+            * (1.0 + self.bonus(Effect::Income))
+            + self.bonus(Effect::Wealth)
+    }
+
+    fn fuel_supply(&self) -> f32 {
+        // research can at most double it
+        (self.oil + self.gdp * 0.09 + 3.0 + self.base_fuel)
+            * (1.0 + self.bonus(Effect::FuelIncome).min(1.0))
+            + self.refineries * self.output(Building::Refinery)
+    }
+
+    /// Weekly flows. Spending never exceeds income: a bigger army only makes
+    /// the stores grow more slowly. Fuel and electricity are used in war only.
+    pub fn flows(&self, at_war: bool) -> Flows {
+        let income = self.income(at_war);
+        let upkeep = share_of(income, self.upkeep_demand(at_war));
+        let fuel_in = self.fuel_supply();
+        let (power_have, power_demand) = self.power_flow();
+        let (fuel_out, power_need) = if at_war {
+            (
+                share_of(fuel_in, self.fuel_demand()),
+                share_of(power_have, power_demand),
+            )
         } else {
-            0.0
+            (0.0, 0.0)
         };
-        let fuel_in = self.oil + self.gdp * 0.09 + 3.0 + synth;
-        let fuel_out = (self.tanks * 0.05 + self.aircraft * 0.35 + self.troops / 1000.0 * 0.04)
-            * tempo
-            * logistics;
-        let (power_have, power_need) = self.power_flow();
         Flows {
             income,
             upkeep,
@@ -363,46 +395,91 @@ impl Forces {
     }
 
     pub fn max_fuel(&self) -> f32 {
-        500.0 + (self.oil + self.gdp * 0.09) * 20.0
+        1000.0 + self.fuel_supply() * 120.0
     }
 
-    /// Share of fuel demand that can be met, 0..1.
-    pub fn fuel_factor(&self) -> f32 {
-        let f = self.flows(true);
-        if self.fuel > f.fuel_out || f.fuel_out <= 0.0 {
-            1.0
-        } else {
-            ((f.fuel_in + self.fuel) / f.fuel_out).clamp(0.1, 1.0)
+    pub fn max_energy(&self) -> f32 {
+        100.0 + self.power_flow().0 * 120.0
+    }
+
+    /// Give a country a budget and supplies that comfortably cover the army it
+    /// starts with, even at war.
+    pub fn balance(&mut self) {
+        if self.balanced {
+            return;
         }
+        self.balanced = true;
+        let upkeep = self.upkeep_demand(true);
+        self.base_income += (upkeep * 1.5 + 0.01 - self.income(false)).max(0.0);
+        self.base_fuel += (self.fuel_demand() * 1.5 + 5.0 - self.fuel_supply()).max(0.0);
+        let (have, need) = self.power_flow();
+        if have < need * 1.6 + 2.0 {
+            self.power += need * 1.6 + 2.0 - have;
+        }
+        self.fuel = self.fuel.max(self.max_fuel() * 0.3);
+        self.energy = self.energy.max(self.max_energy() * 0.3);
+        // enough for a first purchase
+        self.money = self.money.max(self.income(false) * 6.0);
     }
 
-    /// Share of electricity demand that can be met, 0..1.
+    /// How well vehicles are fuelled, 0.6..1: an army far bigger than the
+    /// supply fights a little worse.
+    pub fn fuel_factor(&self) -> f32 {
+        coverage(self.fuel_supply(), self.fuel_demand())
+    }
+
+    /// The same for electricity.
     pub fn power_factor(&self) -> f32 {
         let (have, need) = self.power_flow();
-        if need <= have {
-            1.0
-        } else {
-            (have / need).clamp(0.1, 1.0)
-        }
+        coverage(have, need)
     }
 
-    /// Research points per week.
+    /// Research points per week in each slot.
     pub fn research_rate(&self) -> f32 {
-        1.0 + self.gdp.max(0.0).sqrt() / 9.0
+        (4.0 + self.gdp.max(0.0).sqrt() / 12.0) * (1.0 + self.bonus(Effect::Research))
     }
 
-    /// Can `t` be started now?
+    pub fn slots(&self) -> usize {
+        2 + self.bonus(Effect::Slot) as usize
+    }
+
+    /// Points already put into `t`, if it is being researched.
+    pub fn progress(&self, t: Tech) -> Option<f32> {
+        self.projects.iter().find(|p| p.tech == t).map(|p| p.points)
+    }
+
+    /// Is `t` open for research (regardless of free slots)?
     pub fn can_research(&self, t: Tech, year: u32) -> bool {
-        !self.has(t) && year >= t.year() && t.requires().map(|r| self.has(r)).unwrap_or(true)
+        let i = t.info();
+        !self.has(t) && year >= i.year && i.parent.map(|p| self.has(p)).unwrap_or(true)
+    }
+
+    /// Put `t` into a free slot.
+    pub fn start_research(&mut self, t: Tech, year: u32) -> bool {
+        if !self.can_research(t, year)
+            || self.progress(t).is_some()
+            || self.projects.len() >= self.slots()
+        {
+            return false;
+        }
+        self.projects.push(Project {
+            tech: t,
+            points: 0.0,
+        });
+        true
+    }
+
+    pub fn cancel_research(&mut self, t: Tech) {
+        self.projects.retain(|p| p.tech != t);
     }
 
     pub fn price(&self, u: Unit) -> f32 {
-        u.base_price()
-            * if self.has(Tech::ArmsIndustry) {
-                0.75
-            } else {
-                1.0
-            }
+        let drones = if u == Unit::Drones {
+            self.reduced(Effect::CheapDrones)
+        } else {
+            1.0
+        };
+        u.base_price() * self.reduced(Effect::Cheaper) * drones
     }
 
     pub fn count(&self, u: Unit) -> f32 {
@@ -415,67 +492,104 @@ impl Forces {
         }
     }
 
-    /// Buy one batch. False if money, people or research are lacking.
+    /// The most of a unit this country's people can field and maintain.
+    pub fn limit(&self, u: Unit) -> f32 {
+        // at most 8% of the population under arms
+        let soldiers = (self.population * 80_000.0).max(self.initial_troops * 1.3 + 5_000.0);
+        let round = |x: f32, to: f32| (x / to).ceil() * to;
+        match u {
+            Unit::Troops => round(soldiers, 1000.0),
+            // tanks of both kinds share one limit
+            Unit::Tanks | Unit::ElectricTanks => round(soldiers / 100.0, 50.0),
+            Unit::Aircraft => round(soldiers / 400.0, 10.0),
+            Unit::Drones => round(soldiers * 1.5, 1000.0),
+        }
+    }
+
+    /// Room left under the limit.
+    pub fn room(&self, u: Unit) -> f32 {
+        let have = match u {
+            Unit::Tanks | Unit::ElectricTanks => self.tanks + self.e_tanks,
+            _ => self.count(u),
+        };
+        (self.limit(u) - have).max(0.0)
+    }
+
+    /// Buy one batch (or what still fits under the limit). False if money,
+    /// people or research are lacking.
     pub fn buy(&mut self, u: Unit) -> bool {
         let price = self.price(u);
-        if self.money < price || u.requires().map(|t| !self.has(t)).unwrap_or(false) {
+        if self.money < price
+            || u.requires().map(|t| !self.has(t)).unwrap_or(false)
+            || self.room(u) < 1.0
+        {
             return false;
         }
+        let amount = u.batch().min(self.room(u)).floor();
         match u {
             Unit::Troops => {
-                if self.manpower < u.batch() {
+                if self.manpower < amount {
                     return false;
                 }
-                self.manpower -= u.batch();
-                self.troops += u.batch();
+                self.manpower -= amount;
+                self.troops += amount;
             }
-            Unit::Tanks => self.tanks += u.batch(),
-            Unit::ElectricTanks => self.e_tanks += u.batch(),
-            Unit::Aircraft => self.aircraft += u.batch(),
-            Unit::Drones => self.drones += u.batch(),
+            Unit::Tanks => self.tanks += amount,
+            Unit::ElectricTanks => self.e_tanks += amount,
+            Unit::Aircraft => self.aircraft += amount,
+            Unit::Drones => self.drones += amount,
         }
         self.money -= price;
         true
     }
 
-    /// Advance the economy by `weeks`.
-    pub fn step(&mut self, weeks: f32, at_war: bool) {
-        let f = self.flows(at_war);
-        self.money += (f.income - f.upkeep) * weeks;
-        if self.money < 0.0 {
-            // unpaid soldiers go home
-            self.money = 0.0;
-            self.troops *= 1.0 - (0.01 * weeks).min(0.5);
+    /// Advance the economy by `weeks`. Returns the research just finished.
+    pub fn step(&mut self, weeks: f32, at_war: bool) -> Vec<Tech> {
+        if let Some(t) = self.researching.take() {
+            self.projects.push(Project {
+                tech: t,
+                points: self.research_points,
+            });
         }
-        self.money = self.money.min(self.gdp * 0.02 + 3.0);
-        self.fuel = (self.fuel + (f.fuel_in - f.fuel_out) * weeks).clamp(0.0, self.max_fuel());
-        self.manpower = (self.manpower + self.population * 40.0 * weeks).min(self.population * 3e4);
-        if let Some(t) = self.researching {
-            self.research_points += self.research_rate() * weeks;
-            if self.research_points >= t.cost() {
-                self.grant(t);
-                self.researching = None;
-                self.research_points = 0.0;
+        let f = self.flows(at_war);
+        // the stores never shrink: spending is always below income
+        let grow = |now: f32, add: f32, cap: f32| (now + add).min(cap.max(now));
+        self.money = grow(
+            self.money,
+            (f.income - f.upkeep) * weeks,
+            f.income * 300.0 + 10.0,
+        );
+        self.fuel = grow(self.fuel, (f.fuel_in - f.fuel_out) * weeks, self.max_fuel());
+        self.energy = grow(
+            self.energy,
+            (f.power_have - f.power_need) * weeks,
+            self.max_energy(),
+        );
+        self.manpower =
+            (self.manpower + self.population * 200.0 * weeks).min(self.population * 5e4);
+        let rate = self.research_rate() * weeks;
+        let mut done = Vec::new();
+        for p in &mut self.projects {
+            p.points += rate;
+            if p.points >= p.tech.info().cost {
+                done.push(p.tech);
             }
         }
+        for &t in &done {
+            self.grant(t);
+            self.cancel_research(t);
+        }
+        done
     }
 
     /// Lose a share of the army in combat.
     pub fn bleed(&mut self, share: f32) {
         let share = share.clamp(0.0, 0.5);
-        let medicine = if self.has(Tech::FieldMedicine) {
-            0.7
-        } else {
-            1.0
-        };
-        let aps = if self.has(Tech::ActiveProtection) {
-            0.6
-        } else {
-            1.0
-        };
-        self.troops *= 1.0 - share * medicine;
-        self.tanks *= 1.0 - share * 1.3 * aps;
-        self.e_tanks *= 1.0 - share * 1.1 * aps;
+        let people = self.reduced(Effect::LessLosses);
+        let armour = self.reduced(Effect::TankSaved);
+        self.troops *= 1.0 - share * people;
+        self.tanks *= 1.0 - share * 1.3 * armour;
+        self.e_tanks *= 1.0 - share * 1.1 * armour;
         self.aircraft *= 1.0 - share * 0.6;
         // drones are ammunition: they are used up fast
         self.drones *= 1.0 - (share * 3.0).min(0.8);
@@ -485,59 +599,30 @@ impl Forces {
     pub fn strength(&self, enemy: &Forces) -> Strength {
         let fuel = self.fuel_factor();
         let power = self.power_factor();
-        let sat = if self.has(Tech::Satellites) {
-            1.15
-        } else {
-            1.0
-        };
+        let all = 1.0 + self.bonus(Effect::All);
 
-        let infantry = self.troops / 1000.0;
+        let infantry = self.troops / 1000.0 * (1.0 + self.bonus(Effect::Infantry));
 
         // enemy FPV drones hunt armour
-        let jam = if self.has(Tech::ElectronicWarfare) {
-            0.5
-        } else {
-            1.0
-        };
-        let aps = if self.has(Tech::ActiveProtection) {
-            0.5
-        } else {
-            1.0
-        };
+        let jam = self.reduced(Effect::Jam);
         let armour_count = self.tanks + self.e_tanks;
-        let hunted = (enemy.drones / (armour_count * 60.0 + 1.0)).min(1.0) * 0.55 * jam * aps;
-        let tank_tech = if self.has(Tech::BetterTanks) {
-            1.35
-        } else {
-            1.0
-        };
-        let armour =
-            (self.tanks * 0.12 * fuel + self.e_tanks * 0.13 * power) * tank_tech * (1.0 - hunted);
+        let hunted = (enemy.drones / (armour_count * 60.0 + 1.0)).min(1.0)
+            * 0.55
+            * jam
+            * self.reduced(Effect::DroneArmour);
+        let armour = (self.tanks * 0.12 * fuel + self.e_tanks * 0.13 * power)
+            * (1.0 + self.bonus(Effect::Tank))
+            * (1.0 - hunted);
 
-        let air_tech = if self.has(Tech::StealthJets) {
-            1.45
-        } else {
-            1.0
-        };
-        let air_power = self.aircraft * air_tech * fuel;
+        let air_power = self.aircraft * (1.0 + self.bonus(Effect::Air)) * fuel;
         let air = air_power * 0.3;
 
-        let swarm = if self.has(Tech::DroneSwarm) { 1.5 } else { 1.0 };
-        let enemy_jam = if enemy.has(Tech::ElectronicWarfare) {
-            0.6
-        } else {
-            1.0
-        };
-        let drones = self.drones / 1000.0 * 1.6 * swarm * enemy_jam * power;
+        let jammed = enemy.bonus(Effect::Jam).min(0.9) * self.reduced(Effect::JamResist);
+        let drones =
+            self.drones / 1000.0 * 1.6 * (1.0 + self.bonus(Effect::Drone)) * (1.0 - jammed) * power;
 
         // control of the sky: without aircraft the army fights at half strength
-        let theirs = enemy.aircraft
-            * if enemy.has(Tech::StealthJets) {
-                1.45
-            } else {
-                1.0
-            }
-            * enemy.fuel_factor();
+        let theirs = enemy.aircraft * (1.0 + enemy.bonus(Effect::Air)) * enemy.fuel_factor();
         let sky = if air_power + theirs < 1.0 {
             1.0
         } else {
@@ -547,12 +632,12 @@ impl Forces {
             if (share - 0.5).abs() < 0.05 {
                 m = 1.0;
             }
-            if m < 1.0 && self.has(Tech::AirDefence) {
-                m = 1.0 - (1.0 - m) * 0.5;
+            if m < 1.0 {
+                m = 1.0 - (1.0 - m) * self.reduced(Effect::AirShield);
             }
             m
         };
-        let total = ((infantry + armour + drones) * sky + air) * sat;
+        let total = ((infantry + armour + drones) * sky + air) * all;
         Strength {
             infantry,
             armour,
@@ -561,6 +646,24 @@ impl Forces {
             sky,
             total,
         }
+    }
+}
+
+/// Part of `supply` used by a demand: grows with the demand but never
+/// reaches the whole supply.
+fn share_of(supply: f32, demand: f32) -> f32 {
+    if demand <= 0.0 || supply <= 0.0 {
+        return 0.0;
+    }
+    let load = demand / supply;
+    supply * load / (1.0 + load)
+}
+
+fn coverage(supply: f32, demand: f32) -> f32 {
+    if demand <= supply {
+        1.0
+    } else {
+        (supply / demand).clamp(0.6, 1.0)
     }
 }
 
@@ -638,25 +741,48 @@ pub fn starting_forces(pack: &WorldPack, state: &MapState, year: u32) -> Vec<For
                 gdp: gdp * e[4],
                 oil: oil * e[6] * 0.35,
                 power: power * e[5] * 0.12,
-                manpower: pop * 1.2e4,
+                manpower: pop * 3e4,
                 initial_troops: troops,
                 ..Forces::default()
             };
             f.money = f.gdp * 0.0025 + 0.3;
-            f.fuel = f.max_fuel() * 0.7;
-            if year >= 2000 {
-                if f.drones > 0.0 {
-                    f.grant(Tech::Fpv);
-                }
-                if f.gdp > 3000.0 {
-                    for t in [Tech::BetterTanks, Tech::AirDefence, Tech::Logistics] {
-                        f.grant(t);
-                    }
-                }
-            }
+            starting_research(&mut f, year);
+            f.balance();
             f
         })
         .collect()
+}
+
+/// What a country already knows when the game starts.
+fn starting_research(f: &mut Forces, year: u32) {
+    let rich = f.gdp > 3000.0;
+    let developed = f.gdp > 400.0;
+    let mut known: Vec<Tech> = Vec::new();
+    if developed || year < 1950 && f.gdp > 60.0 {
+        known.extend([Tech::Rifles, Tech::Universities]);
+    }
+    if year >= 2000 {
+        if f.drones > 0.0 {
+            known.push(Tech::Fpv);
+        }
+        if developed {
+            known.extend([Tech::BodyArmour, Tech::JetEngines, Tech::Logistics]);
+        }
+        if rich {
+            known.extend([
+                Tech::BetterTanks,
+                Tech::AirDefence,
+                Tech::FieldMedicine,
+                Tech::CloseSupport,
+                Tech::ArmsIndustry,
+            ]);
+        }
+    }
+    for t in known {
+        if year >= t.info().year {
+            f.grant(t);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -688,13 +814,47 @@ mod tests {
     }
 
     #[test]
-    fn tanks_without_fuel_are_weak() {
-        let mut dry = army(10_000.0, 1000.0, 0.0);
-        let fed = dry.strength(&Forces::default()).armour;
-        dry.oil = 0.0;
-        dry.gdp = 1.0;
-        dry.fuel = 0.0;
-        assert!(dry.strength(&Forces::default()).armour < fed * 0.5);
+    fn too_many_tanks_for_the_fuel_fight_worse_but_still_fight() {
+        let mut f = army(10_000.0, 1000.0, 0.0);
+        let fed = f.strength(&Forces::default()).armour;
+        f.oil = 0.0;
+        f.gdp = 1.0;
+        f.fuel = 0.0;
+        let starved = f.strength(&Forces::default()).armour;
+        assert!(starved < fed && starved >= fed * 0.59);
+    }
+
+    #[test]
+    fn stores_only_grow_and_a_bigger_army_slows_them() {
+        let mut small = army(50_000.0, 100.0, 20.0);
+        let mut big = army(2_000_000.0, 20_000.0, 5_000.0);
+        for war in [false, true] {
+            let (a, b) = (small.flows(war), big.flows(war));
+            assert!(a.income > a.upkeep && b.income > b.upkeep);
+            assert!(a.fuel_in > a.fuel_out && b.fuel_in > b.fuel_out);
+            assert!(a.income - a.upkeep > b.income - b.upkeep);
+        }
+        assert_eq!(big.flows(false).fuel_out, 0.0, "no fuel is burnt in peace");
+        assert!(big.flows(true).fuel_out > 0.0);
+        for f in [&mut small, &mut big] {
+            let before = (f.money, f.fuel, f.energy, f.troops);
+            f.step(50.0, true);
+            assert!(f.money >= before.0 && f.fuel >= before.1 && f.energy >= before.2);
+            assert_eq!(f.troops, before.3);
+        }
+    }
+
+    #[test]
+    fn the_population_limits_the_army() {
+        let mut ukraine = army(900_000.0, 1900.0, 320.0);
+        ukraine.population = 37.0;
+        ukraine.initial_troops = ukraine.troops;
+        ukraine.manpower = 1e9;
+        ukraine.money = 1e9;
+        while ukraine.buy(Unit::Troops) {}
+        assert!(ukraine.troops <= 2_960_000.0, "{}", ukraine.troops);
+        while ukraine.buy(Unit::Tanks) {}
+        assert!(ukraine.tanks <= 30_000.0);
     }
 
     #[test]
@@ -722,17 +882,49 @@ mod tests {
         f.fuel = 0.0;
         f.oil = 0.0;
         assert!(f.strength(&Forces::default()).armour > 0.0);
-        assert_eq!(f.flows(true).power_need, 6.0);
+        assert!(f.flows(true).power_need > 0.0);
     }
 
     #[test]
     fn research_completes() {
         let mut f = army(0.0, 0.0, 0.0);
         assert!(!f.can_research(Tech::DroneSwarm, 2026));
-        f.researching = Some(Tech::Fpv);
-        f.step(100.0, false);
+        assert!(f.start_research(Tech::Fpv, 2026));
+        assert!(f.start_research(Tech::Rifles, 2026));
+        assert!(!f.start_research(Tech::Logistics, 2026), "only two slots");
+        assert_eq!(f.step(100.0, false), vec![Tech::Fpv, Tech::Rifles]);
         assert!(f.has(Tech::Fpv));
         assert!(f.can_research(Tech::DroneSwarm, 2026));
+    }
+
+    #[test]
+    fn a_starting_army_is_always_affordable() {
+        let mut poor = army(1_200_000.0, 4000.0, 900.0);
+        poor.gdp = 20.0;
+        poor.oil = 0.0;
+        poor.power = 1.0;
+        poor.drones = 50_000.0;
+        poor.balance();
+        for war in [false, true] {
+            let x = poor.flows(war);
+            assert!(x.income >= x.upkeep, "{x:?}");
+            assert!(x.fuel_in >= x.fuel_out, "{x:?}");
+            assert!(x.power_have >= x.power_need, "{x:?}");
+        }
+    }
+
+    #[test]
+    fn buildings_raise_production() {
+        let mut f = army(0.0, 0.0, 0.0);
+        f.money = 100.0;
+        let before = f.flows(false);
+        for b in BUILDINGS {
+            assert!(f.build(b));
+        }
+        let after = f.flows(false);
+        assert!(after.income > before.income);
+        assert!(after.fuel_in > before.fuel_in);
+        assert!(after.power_have > before.power_have);
     }
 
     #[test]

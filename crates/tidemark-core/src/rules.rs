@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::geom::{ring_crossings, P2};
-use crate::military::{starting_forces, Forces, Tech, Unit, TECHS};
+use crate::military::{starting_forces, Building, Effect, Forces, Tech, Unit};
 use crate::pack::{WorldPack, NO_COUNTRY, NO_PROVINCE};
 use crate::split::{self, Cover, Cut, Stroke};
 use crate::state::{CountryId, MapState};
@@ -24,6 +24,8 @@ const AI_PERIOD: f32 = 0.4;
 const STALL_LIMIT: f32 = 6.0;
 /// Weeks an encircled force holds out.
 const POCKET_WEEKS: f32 = 6.0;
+/// Soldiers lost per week for every point of enemy strength.
+const LOSSES_PER_POWER: f32 = 4.0;
 /// A war with no fighting ends after this many weeks.
 const PEACE_AFTER: f32 = 80.0;
 
@@ -421,20 +423,27 @@ impl PlayState {
             .unwrap_or(false)
     }
 
-    /// Start researching `t` for the player.
+    /// Start researching `t` for the player, or drop it if it is running.
+    /// False if it is locked or every slot is busy.
     pub fn research(&mut self, t: Tech) -> bool {
         let year = self.year();
         let Some(f) = self.forces.get_mut(self.player as usize) else {
             return false;
         };
-        if !f.can_research(t, year) {
-            return false;
+        if f.progress(t).is_some() {
+            f.cancel_research(t);
+            true
+        } else {
+            f.start_research(t, year)
         }
-        if f.researching != Some(t) {
-            f.researching = Some(t);
-            f.research_points = 0.0;
-        }
-        true
+    }
+
+    /// Build a factory, refinery or power plant for the player.
+    pub fn build(&mut self, b: Building) -> bool {
+        self.forces
+            .get_mut(self.player as usize)
+            .map(|f| f.build(b))
+            .unwrap_or(false)
     }
 
     /// Make sure every country has forces (new editor countries, old saves).
@@ -451,6 +460,10 @@ impl PlayState {
         }
         if self.capitals.len() < state.countries.len() {
             self.capitals.resize(state.countries.len(), [0.0, 0.0]);
+        }
+        // saves of older versions may hold countries running at a loss
+        for f in &mut self.forces {
+            f.balance();
         }
     }
 
@@ -624,16 +637,11 @@ impl PlayState {
                 continue;
             }
             let at_war = self.fighting(c as CountryId);
-            let f = &mut self.forces[c];
-            let researching = f.researching;
-            f.step(weeks, at_war);
-            if let Some(t) = researching {
-                if f.has(t) {
-                    tick.events.push(Event::Researched {
-                        country: c as CountryId,
-                        tech: t,
-                    });
-                }
+            for tech in self.forces[c].step(weeks, at_war) {
+                tick.events.push(Event::Researched {
+                    country: c as CountryId,
+                    tech,
+                });
             }
         }
 
@@ -707,11 +715,7 @@ impl PlayState {
             let d = if def == NO_COUNTRY {
                 1.0
             } else {
-                let fort = if self.forces[def as usize].has(Tech::Fortifications) {
-                    1.35
-                } else {
-                    1.0
-                };
+                let fort = 1.0 + self.forces[def as usize].bonus(Effect::Defence);
                 self.power_against(def, att) * boost(def, att) * 1.2 * fort / nd
             };
             let ratio = a / (d + 0.5);
@@ -719,25 +723,29 @@ impl PlayState {
             // tanks make the advance faster
             let mobility = 1.0
                 + ((f.tanks + f.e_tanks) / (f.troops / 200.0 + 1.0)).min(1.0)
-                + if f.has(Tech::Logistics) { 0.3 } else { 0.0 };
+                + f.bonus(Effect::Speed);
             let speed = if ratio < 0.6 {
                 0.0
             } else {
                 11_000.0 * (ratio - 0.35).min(4.0) * mobility
             };
 
-            // losses on both sides
-            let total = a + d + 0.01;
-            let intensity = 0.012 * weeks;
-            let before_a = self.forces[att as usize].troops;
-            self.forces[att as usize].bleed(intensity * (d / total) / na);
-            let lost_a = before_a - self.forces[att as usize].troops;
-            let mut lost_d = 0.0;
-            if def != NO_COUNTRY {
-                let before = self.forces[def as usize].troops;
-                self.forces[def as usize].bleed(intensity * (a / total) / nd);
-                lost_d = before - self.forces[def as usize].troops;
-            }
+            // losses depend on how strong the other side is, so a small army
+            // can never grind down a far bigger one
+            let engaged = |own: f32, foe: f32| foe.min(own * 4.0 + 5.0);
+            let lose = |f: &mut Forces, enemy_power: f32| -> f32 {
+                let soldiers = f.troops.max(1.0);
+                let fallen = enemy_power * LOSSES_PER_POWER * weeks;
+                let before = f.troops;
+                f.bleed((fallen / soldiers).min(0.08 * weeks.max(0.05)));
+                before - f.troops
+            };
+            let lost_a = lose(&mut self.forces[att as usize], engaged(a, d));
+            let lost_d = if def == NO_COUNTRY {
+                0.0
+            } else {
+                lose(&mut self.forces[def as usize], engaged(d, a))
+            };
             let now = self.weeks;
             if let Some(w) = self.wars.iter_mut().find(|w| w.involves(att, def)) {
                 w.last = now;
@@ -852,6 +860,8 @@ impl PlayState {
             w.oil += f.oil * 0.7;
             w.power += f.power * 0.5;
             w.population += f.population * 0.5;
+            w.base_fuel += f.base_fuel * 0.5;
+            w.base_income += f.base_income * 0.3;
             w.tanks += f.tanks * 0.3;
             w.aircraft += f.aircraft * 0.2;
         }
@@ -1069,18 +1079,26 @@ impl PlayState {
         let Some(f) = self.forces.get_mut(c as usize) else {
             return;
         };
-        if f.researching.is_none() {
-            let open: Vec<Tech> = TECHS
-                .iter()
-                .copied()
-                .filter(|&t| f.can_research(t, year))
+        if f.projects.len() < f.slots() {
+            let open: Vec<Tech> = Tech::all()
+                .filter(|&t| f.can_research(t, year) && f.progress(t).is_none())
                 .collect();
             if !open.is_empty() {
-                f.researching = Some(open[(tech_roll * open.len() as f32) as usize % open.len()]);
+                let t = open[(tech_roll * open.len() as f32) as usize % open.len()];
+                f.start_research(t, year);
             }
         }
-        let flows = f.flows(true);
-        let fuel_ok = flows.fuel_in > flows.fuel_out;
+        // a country short of something builds it first
+        if f.fuel_factor() < 1.0 {
+            f.build(Building::Refinery);
+        }
+        if f.power_factor() < 1.0 {
+            f.build(Building::PowerPlant);
+        }
+        if tech_roll > 0.97 {
+            f.build(Building::Factory);
+        }
+        let fuel_ok = f.fuel_factor() >= 1.0;
         // the AI does not grow far beyond its starting army
         if f.troops > f.initial_troops * 1.35 + 20_000.0 && roll < 0.45 {
             return;
