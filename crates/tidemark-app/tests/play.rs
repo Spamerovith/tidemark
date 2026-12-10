@@ -10,6 +10,8 @@ use tidemark_core::split::Stroke;
 
 fn setup() -> Option<Headless> {
     let dir = std::env::temp_dir().join(format!("tidemark-play-test-{}", std::process::id()));
+    // process ids repeat: start without the saves of an earlier run
+    let _ = std::fs::remove_dir_all(&dir);
     std::env::set_var("TIDEMARK_DATA", &dir);
     match Headless::new((540, 1170), 1.4) {
         Ok(mut h) => {
@@ -225,6 +227,8 @@ fn full_game_flow() {
     h.action(Action::Save);
     h.core.save_as("Вторая партия");
     h.core.save_as("Вторая партия");
+    // the game moved on while the menus animated: remember what was saved
+    let saved = h.core.session.as_ref().unwrap().state.owners.clone();
     h.action(Action::ExitToMenu);
     shot(&mut h, "24-menu-with-saves");
     h.action(Action::OpenSaves);
@@ -247,7 +251,7 @@ fn full_game_flow() {
         .unwrap() as u16;
     // compared before the game gets a chance to move on
     h.core.action(Action::LoadSave(i));
-    assert_eq!(h.core.session.as_ref().expect("loads").state.owners, owners);
+    assert_eq!(h.core.session.as_ref().expect("loads").state.owners, saved);
     h.action(Action::Pause);
     h.action(Action::OpenSaves);
     let i = h
