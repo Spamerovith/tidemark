@@ -106,7 +106,20 @@ fn vs_line(
         // 0 when zoomed far out, 1 close up: jagged coasts (fjords) would
         // otherwise turn the lines into fur
         let near = clamp((1.0 / (view.upp * view.dpr) - 6.0) / 30.0, 0.0, 1.0);
-        if (mode == 0u) {
+        // the high half of an owner holds the war side: 1 player, 2 enemy
+        let sa = select(oa >> 16u, 0u, oa == NONE);
+        let sb = select(ob >> 16u, 0u, ob == NONE);
+        let front = !coast && ((sa == 1u && sb == 2u) || (sa == 2u && sb == 1u));
+        if (front) {
+            if (mode == 0u) {
+                w = 2.4;
+                col = vec4<f32>(1.0, 0.95, 0.85, 0.95);
+            } else {
+                w = 11.0;
+                soft = 1.0;
+                col = vec4<f32>(1.0, 0.55, 0.35, 0.55);
+            }
+        } else if (mode == 0u) {
             if (coast) {
                 w = mix(0.8, 1.1, near);
                 col = vec4<f32>(0.47, 0.67, 0.86, mix(0.22, 0.42, near));

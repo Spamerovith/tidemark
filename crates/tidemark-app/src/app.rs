@@ -224,6 +224,15 @@ impl Core {
                 }
             }
             Action::KeepPlaying => self.keep_playing(),
+            Action::DeclareWar => self.declare_war(),
+            Action::OfferPeace => self.offer_peace(),
+            Action::OpenArmy => self.open_panel(Overlay::Army),
+            Action::OpenScience => self.open_panel(Overlay::Science),
+            Action::ClosePanel => {
+                self.ui.pop();
+            }
+            Action::Buy(i) => self.buy(i as usize),
+            Action::Research(i) => self.research(i as usize),
             Action::NewCountry => self.new_country(),
             Action::CycleColor => self.cycle_color(),
             Action::Annex => self.annex(),
@@ -376,7 +385,14 @@ impl Core {
             Action::Backdrop => {
                 if matches!(
                     self.ui.top(),
-                    Some(Overlay::Pause | Overlay::Settings | Overlay::About | Overlay::Layers)
+                    Some(
+                        Overlay::Pause
+                            | Overlay::Settings
+                            | Overlay::About
+                            | Overlay::Layers
+                            | Overlay::Army
+                            | Overlay::Science
+                    )
                 ) {
                     self.ui.pop();
                 }
@@ -573,6 +589,13 @@ impl Core {
             r.map.rebuild_geometry(&gpu.device, &self.world.pack);
             self.geometry_dirty = false;
             self.selection_dirty = true;
+        }
+        // who is on which side, for the front lines
+        let sides = self.sides();
+        if sides != r.map.sides || self.marked() != r.map.marked {
+            r.map.sides = sides;
+            r.map.marked = self.marked();
+            self.gpu_dirty_all = true;
         }
         if self.gpu_dirty_all {
             let st = self.state().clone();

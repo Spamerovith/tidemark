@@ -1,9 +1,10 @@
 //! Drawing strokes, running the game clock and the editor's country tools.
 
 use tidemark_core::geom::P2;
+use tidemark_core::military::{TECHS, UNITS};
 use tidemark_core::pack::NO_COUNTRY;
 use tidemark_core::palette;
-use tidemark_core::rules::{AttackError, Goal, Outcome, MAX_PROVINCES};
+use tidemark_core::rules::{AttackError, Event, Goal, Outcome, MAX_PROVINCES};
 use tidemark_core::save::SaveGame;
 use tidemark_core::scenario;
 use tidemark_core::split::{self, Cut, Stroke};
@@ -12,6 +13,7 @@ use tidemark_core::state::{Changed, CountryState, Edit};
 use crate::app::Core;
 use crate::game::{self, Mode, Session, Tool};
 use crate::platform::{self, Sound};
+use crate::play_ui::{self, short};
 use crate::screens::{Overlay, Screen};
 use crate::strings::{tr, trf};
 
@@ -101,7 +103,7 @@ impl Core {
         let brush = self.session.as_ref().map(|s| s.brush).unwrap_or(1) as usize;
         let width = BRUSH_PX[brush.min(2)] * self.camera.dpr / self.camera.zoom;
         let points: Vec<P2> = d.points.iter().map(|&p| self.camera.to_map(p)).collect();
-        self.attack(Stroke::new(&points, width));
+        self.attack(Stroke::new(&points, width).filled());
     }
 
     /// Attack (play) or repaint (editor) the strip under a stroke in map space.
@@ -119,11 +121,15 @@ impl Core {
                 let plan = match play.plan(&self.world.pack, &s.state, active, stroke, None) {
                     Ok(p) => p,
                     Err(e) => {
-                        self.ui.toast(tr(match e {
-                            AttackError::NotFromOwnLand => "wave.from_home",
-                            AttackError::NoTarget => "wave.no_target",
-                            AttackError::NoPower => "wave.no_power",
-                        }));
+                        let text = match e {
+                            AttackError::NotFromOwnLand => tr("wave.from_home").to_string(),
+                            AttackError::NoTarget => tr("wave.no_target").to_string(),
+                            AttackError::NoArmy => tr("wave.no_army").to_string(),
+                            AttackError::NotAtWar(c) => {
+                                trf("wave.not_at_war", &[s.country_name(c)])
+                            }
+                        };
+                        self.ui.toast(text);
                         return;
                     }
                 };
@@ -134,9 +140,7 @@ impl Core {
                     self.gpu_dirty_all = true;
                 }
                 s.dirty = true;
-                if plan.unaffordable > 0 {
-                    self.ui.toast(tr("wave.ran_out"));
-                }
+                self.ui.toast(tr("wave.launched"));
                 if s.speed == 0 {
                     s.speed = 1;
                 }
@@ -257,14 +261,54 @@ impl Core {
             s.apply_changed(&self.world, &ch);
             self.gpu_dirty.extend_from_slice(&ch.provinces);
         }
+        // tell the player what concerns them
         let mut alarm = false;
-        if let Some(&enemy) = tick.attacked_by.first() {
-            if self.warn_wait == 0.0 {
-                self.warn_wait = 10.0;
-                let name = s.country_name(enemy).to_string();
-                self.ui.toast(trf("wave.attacked", &[&name]));
-                alarm = true;
+        let mut news: Option<String> = None;
+        for e in &tick.events {
+            let name = |c| s.country_name(c).to_string();
+            let mine = s
+                .play
+                .as_ref()
+                .map(|p| p.enemies(player))
+                .unwrap_or_default();
+            match *e {
+                Event::WarDeclared { by, on } if on == player => {
+                    news = Some(trf("war.declared_on_you", &[&name(by)]));
+                    alarm = true;
+                }
+                Event::Capitulated { country, to } if to == player => {
+                    news = Some(trf("war.you_won", &[&name(country)]));
+                    self.gpu_dirty_all = true;
+                }
+                Event::Capitulated { country, to } if country != player => {
+                    news.get_or_insert(trf("war.capitulated", &[&name(country), &name(to)]));
+                }
+                Event::Encircled { country, troops }
+                    if country == player || mine.contains(&country) =>
+                {
+                    news = Some(trf("war.pocket", &[&short(troops), &name(country)]));
+                    alarm |= country == player;
+                }
+                Event::PocketSurrendered { country, troops }
+                    if country == player || mine.contains(&country) =>
+                {
+                    news = Some(trf("war.surrender", &[&short(troops), &name(country)]));
+                }
+                Event::OffensiveFailed { attacker, .. } if attacker == player => {
+                    news = Some(tr("war.failed").to_string());
+                }
+                Event::Researched { country, tech } if country == player => {
+                    news = Some(trf("science.ready", &[&play_ui::tech_name(tech)]));
+                }
+                Event::Peace { a, b } if a == player || b == player => {
+                    let other = if a == player { b } else { a };
+                    news = Some(trf("war.peace", &[&name(other)]));
+                }
+                _ => {}
             }
+        }
+        if let Some(n) = news {
+            self.ui.toast(n);
         }
         if outcome.is_some() {
             s.dirty = true;
@@ -278,6 +322,108 @@ impl Core {
             None => {}
         }
         busy
+    }
+
+    /// Which side each country is on: 1 the player, 2 at war with them.
+    pub fn sides(&self) -> Vec<u8> {
+        let Some(s) = &self.session else {
+            return Vec::new();
+        };
+        let Some(play) = &s.play else {
+            return Vec::new();
+        };
+        let mut v = vec![0u8; s.state.countries.len()];
+        if let Some(x) = v.get_mut(play.player as usize) {
+            *x = 1;
+        }
+        for e in play.enemies(play.player) {
+            if let Some(x) = v.get_mut(e as usize) {
+                *x = 2;
+            }
+        }
+        v
+    }
+
+    /// Provinces being fought over in offensives the player takes part in.
+    pub fn marked(&self) -> Vec<u32> {
+        let Some(play) = self.session.as_ref().and_then(|s| s.play.as_ref()) else {
+            return Vec::new();
+        };
+        let mut v: Vec<u32> = play
+            .offensives
+            .iter()
+            .filter(|o| o.attacker == play.player || o.defender == play.player)
+            .flat_map(|o| o.targets.iter().copied())
+            .collect();
+        v.sort_unstable();
+        v
+    }
+
+    pub(crate) fn open_panel(&mut self, o: Overlay) {
+        if self.session.as_ref().is_some_and(|s| s.play.is_some()) {
+            self.select(None);
+            self.ui.push(o);
+        } else {
+            self.ui.toast(tr("toast.choose_first"));
+        }
+    }
+
+    /// Declare war on the owner of the selected province.
+    pub fn declare_war(&mut self) {
+        let Some(s) = &mut self.session else { return };
+        let Some(c) = s.selected.map(|p| s.owner_of(p)) else {
+            return;
+        };
+        let name = s.country_name(c).to_string();
+        let Some(play) = &mut s.play else { return };
+        if play.declare_war(play.player, c) {
+            s.dirty = true;
+            s.tool = Tool::Wave;
+            self.select(None);
+            self.ui.toast(trf("war.declared", &[&name]));
+            self.sound(Sound::Alarm);
+        }
+    }
+
+    pub fn offer_peace(&mut self) {
+        let Some(s) = &mut self.session else { return };
+        let Some(c) = s.selected.map(|p| s.owner_of(p)) else {
+            return;
+        };
+        let name = s.country_name(c).to_string();
+        let Some(play) = &mut s.play else { return };
+        let key = if play.offer_peace(c) {
+            s.dirty = true;
+            "war.peace"
+        } else {
+            "war.peace_refused"
+        };
+        self.select(None);
+        self.ui.toast(trf(key, &[&name]));
+    }
+
+    pub fn buy(&mut self, index: usize) {
+        let Some(&unit) = UNITS.get(index) else {
+            return;
+        };
+        let Some(s) = &mut self.session else { return };
+        let Some(play) = &mut s.play else { return };
+        if play.buy(unit) {
+            s.dirty = true;
+        } else {
+            self.ui.toast(tr("army.cannot"));
+        }
+    }
+
+    pub fn research(&mut self, index: usize) {
+        let Some(&tech) = TECHS.get(index) else {
+            return;
+        };
+        let Some(s) = &mut self.session else { return };
+        let Some(play) = &mut s.play else { return };
+        if play.research(tech) {
+            s.dirty = true;
+        }
     }
 
     pub fn start_scenario(&mut self, index: usize) {

@@ -34,6 +34,8 @@ pub enum Overlay {
     Update,
     Scenarios,
     Outcome,
+    Army,
+    Science,
 }
 
 pub struct Toast {
@@ -432,7 +434,7 @@ pub fn build_map(ui: &Ui, v: &View) -> El {
         );
 
     let mut root = full(v.size).child(top);
-    if let Some(p) = play_ui::power_plate(ui, v) {
+    if let Some(p) = play_ui::resource_plate(ui, v) {
         root = root.child(p);
     }
 
@@ -447,10 +449,22 @@ pub fn build_map(ui: &Ui, v: &View) -> El {
             s.country_name(owner).to_string()
         };
         let area = trf("card.area", &[&group_digits(prov.area_km2.round() as u64)]);
+        // the owner's army, while a game is running
+        let army = s
+            .play
+            .as_ref()
+            .and_then(|play| play.forces.get(owner as usize))
+            .map(play_ui::army_line);
         let (icon, hint) = match (s.mode, s.tool) {
             (Mode::Editor, Tool::Paint) => (Icon::Brush, tr("card.hint_paint").to_string()),
             (Mode::Editor, _) => (Icon::Cursor, format!("{owner_name} · {area}")),
-            (Mode::Play, _) => (Icon::Wave, format!("{owner_name} · {area}")),
+            (Mode::Play, _) => (
+                Icon::Flag,
+                match &army {
+                    Some(a) => format!("{owner_name} · {area}\n{a}"),
+                    None => format!("{owner_name} · {area}"),
+                },
+            ),
         };
         let mut card = El::col()
             .glass(22.0)
@@ -519,6 +533,34 @@ pub fn build_map(ui: &Ui, v: &View) -> El {
                     .child(El::text(tr("card.active"), 12.0, 700, theme::ACCENT)),
             );
         }
+        if let Some(play) = &s.play {
+            if owner != NO_COUNTRY && owner != play.player {
+                let (label, action, color, ink) = if play.at_war(play.player, owner) {
+                    (
+                        tr("war.offer_peace"),
+                        Action::OfferPeace,
+                        theme::BUTTON,
+                        theme::TEXT,
+                    )
+                } else {
+                    (
+                        tr("war.declare"),
+                        Action::DeclareWar,
+                        theme::DANGER,
+                        [0.16, 0.03, 0.02, 1.0],
+                    )
+                };
+                card = card.child(
+                    El::row()
+                        .height(44.0)
+                        .center()
+                        .style(|st| st.margin.right = length(8.0))
+                        .solid(color, 14.0)
+                        .on(action)
+                        .child(El::text(label, 14.0, 800, ink)),
+                );
+            }
+        }
         if s.mode == Mode::Editor {
             let mut tools = El::row().gap(6.0).style(|st| st.margin.right = length(8.0));
             tools = tools.child(chip_btn(tr("editor.new_country"), Action::NewCountry));
@@ -578,7 +620,13 @@ pub fn build_map(ui: &Ui, v: &View) -> El {
                 vec![select, paint, wave, layers, menu]
             }
         }
-        Mode::Play => vec![select, wave, width, layers, menu],
+        Mode::Play => vec![
+            select,
+            wave,
+            (Icon::Flag, tr("dock.army"), false, Action::OpenArmy),
+            (Icon::Grid, tr("dock.science"), false, Action::OpenScience),
+            menu,
+        ],
     };
     let n = tools.len() as f32;
     let dock_w = 64.0 * n + 4.0 * (n - 1.0) + 12.0;
@@ -672,6 +720,12 @@ pub fn build_overlay(ui: &Ui, v: &View, o: Overlay) -> El {
         }
         Overlay::Outcome => {
             root = play_ui::outcome_sheet(ui, v, k);
+        }
+        Overlay::Army => {
+            root = play_ui::army_sheet(ui, v, k);
+        }
+        Overlay::Science => {
+            root = play_ui::science_sheet(ui, v, k);
         }
         Overlay::Pause => {
             let (sh, left, _) = sheet(v.size, 360.0, k);
@@ -1045,6 +1099,21 @@ pub fn build_layers(
         Screen::Map => {
             map_gradients(&mut layers[0], v.size, v.dpr);
             play_ui::draw_strokes(v, &mut layers[0]);
+            if let Some(numbers) = play_ui::war_numbers(v) {
+                // not interactive: its hit areas are thrown away
+                layout::render(
+                    &numbers,
+                    [0.0, 0.0],
+                    v.size,
+                    v.dpr,
+                    fade,
+                    text,
+                    icons,
+                    ui,
+                    &mut layers[0],
+                    &mut Vec::new(),
+                );
+            }
             if v.session.is_some() {
                 let root = build_map(ui, v);
                 layout::render(
@@ -1090,7 +1159,7 @@ pub fn build_layers(
     }
     // below the power plate while a game is running
     let playing = ui.screen == Screen::Map && v.session.is_some_and(|s| s.play.is_some());
-    let toast_top = if playing { 166.0 } else { 76.0 };
+    let toast_top = if playing { 190.0 } else { 76.0 };
     if let Some(t) = &ui.toast {
         let a = (t.age / 0.18)
             .min(1.0)

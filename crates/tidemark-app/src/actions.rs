@@ -25,6 +25,13 @@ pub enum Action {
     CycleSpeed,
     CycleBrush,
     KeepPlaying,
+    DeclareWar,
+    OfferPeace,
+    OpenArmy,
+    OpenScience,
+    ClosePanel,
+    Buy(u8),
+    Research(u8),
     // editor
     NewCountry,
     CycleColor,

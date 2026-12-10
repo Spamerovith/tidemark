@@ -71,56 +71,101 @@ fn full_game_flow() {
     h.core.action(Action::MakeActive);
     assert!(h.core.session.as_ref().unwrap().play.is_some());
 
-    // draw with the finger from home towards the neighbour
+    // without a declaration of war the army does not move
     let a = h.core.camera.to_screen(home);
     let b = h.core.camera.to_screen(target);
+    h.action(Action::ToolWave);
     assert!(h.core.stroke_begin(a), "drag from own land must draw");
+    h.core.stroke_move([b[0] - a[0], b[1] - a[1]]);
+    h.core.stroke_end();
+    assert!(h.core.session.as_ref().unwrap().cuts.is_empty());
+
+    // declare war from the card
+    h.action(Action::ToolSelect);
+    let german = h.core.world.hit(target).unwrap();
+    h.core.session.as_mut().unwrap().selected = Some(german);
+    h.core.ui.card.target = 1.0;
+    h.settle();
+    shot(&mut h, "13-declare");
+    h.core.action(Action::DeclareWar);
+    let play = h.core.session.as_ref().unwrap().play.as_ref().unwrap();
+    assert!(play.at_war(fra, deu));
+
+    // the army and research screens
+    h.action(Action::OpenArmy);
+    shot(&mut h, "14-army");
+    let troops = |h: &Headless| {
+        let s = h.core.session.as_ref().unwrap();
+        s.play.as_ref().unwrap().forces[fra as usize].troops
+    };
+    let before_buy = troops(&h);
+    h.action(Action::Buy(0));
+    assert!(troops(&h) > before_buy);
+    h.action(Action::ClosePanel);
+    h.action(Action::OpenScience);
+    h.action(Action::Research(11)); // electronic warfare needs FPV, which France has
+    shot(&mut h, "15-science");
+    h.action(Action::ClosePanel);
+
+    // circle a piece of Germany: out from home, around, and back
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let side = [-d[1] * 0.45, d[0] * 0.45];
+    assert!(h.core.stroke_begin(a));
     h.core
-        .stroke_move([(b[0] - a[0]) * 0.6, (b[1] - a[1]) * 0.6]);
-    shot(&mut h, "13-drawing");
+        .stroke_move([d[0] * 0.5 + side[0], d[1] * 0.5 + side[1]]);
+    h.core.stroke_move([d[0] * 0.5, d[1] * 0.5]);
     h.core
-        .stroke_move([(b[0] - a[0]) * 0.4, (b[1] - a[1]) * 0.4]);
+        .stroke_move([-d[0] * 0.3 - side[0] * 1.8, -d[1] * 0.3 - side[1] * 1.8]);
+    shot(&mut h, "16-drawing");
     let before = h.core.world.pack.provinces.len();
     h.core.stroke_end();
-    run(&mut h, 0.7);
-    shot(&mut h, "14-wave");
-    run(&mut h, 2.0);
+    {
+        let s = h.core.session.as_ref().unwrap();
+        let play = s.play.as_ref().unwrap();
+        let ours = play.offensives.iter().filter(|o| o.attacker == fra).count();
+        assert_eq!(ours, 1, "a battle has begun");
+        assert!(h.core.world.pack.provinces.len() > before);
+    }
+    run(&mut h, 3.0);
+    shot(&mut h, "17-battle");
+    run(&mut h, 6.0);
     let s = h.core.session.as_ref().unwrap();
     let play = s.play.as_ref().unwrap();
-    assert!(
-        play.pending.iter().all(|p| p.owner != fra),
-        "the wave has arrived"
-    );
+    assert_eq!(s.state.owners.len(), h.core.world.pack.provinces.len());
     let taken = s.state.owners[before..]
         .iter()
         .filter(|&&o| o == fra)
         .count();
-    assert!(taken > 0, "cut pieces belong to the attacker");
-    eprintln!("pieces: {}, held: {taken}", s.state.owners.len() - before);
-    assert!(!s.cuts.is_empty(), "the stroke cuts provinces");
-    assert!(h.core.world.pack.provinces.len() > before);
-    assert_eq!(s.state.owners.len(), h.core.world.pack.provinces.len());
-    shot(&mut h, "15-after");
+    eprintln!(
+        "battle: {taken} pieces taken, {} offensives left, troops {:.0} vs {:.0}",
+        play.offensives.len(),
+        play.forces[fra as usize].troops,
+        play.forces[deu as usize].troops,
+    );
+    shot(&mut h, "18-front");
 
     // a long fast game with the AI: nothing may break
     h.core.session.as_mut().unwrap().speed = 3;
     let t = std::time::Instant::now();
-    run(&mut h, 40.0);
+    run(&mut h, 60.0);
     let s = h.core.session.as_ref().unwrap();
-    let weeks = s.play.as_ref().unwrap().weeks;
+    let play = s.play.as_ref().unwrap();
     eprintln!(
-        "simulated {weeks:.0} weeks in {:?}: {} cuts, {} provinces",
+        "simulated {:.0} weeks in {:?}: {} cuts, {} provinces, {} wars, {} countries left",
+        play.weeks,
         t.elapsed(),
         s.cuts.len(),
-        h.core.world.pack.provinces.len()
+        h.core.world.pack.provinces.len(),
+        play.wars.len(),
+        s.country_provinces.iter().filter(|&&n| n > 0).count(),
     );
-    assert!(weeks > 10.0);
+    assert!(play.weeks > 10.0);
     while h.core.ui.top().is_some() {
         h.core.back();
     }
     h.core.camera.zoom = 12.0 * h.dpr;
     h.core.camera.pan_px([0.0, 0.0]);
-    shot(&mut h, "16-later");
+    shot(&mut h, "19-later");
 
     // save and reload give the same map
     let s = h.core.session.as_ref().unwrap();
@@ -145,7 +190,7 @@ fn full_game_flow() {
     h.core.session.as_mut().unwrap().selected = Some(prov);
     h.core.ui.card.target = 1.0;
     h.action(Action::NewCountry);
-    shot(&mut h, "17-editor");
+    shot(&mut h, "20-editor");
     h.action(Action::ToolWave);
     let owners = h.core.session.as_ref().unwrap().state.owners.clone();
     h.core
@@ -153,19 +198,19 @@ fn full_game_flow() {
     let s = h.core.session.as_ref().unwrap();
     assert_ne!(s.state.owners[..owners.len()], owners[..]);
     h.action(Action::Undo);
-    shot(&mut h, "18-strip-undone");
+    shot(&mut h, "21-strip-undone");
 
     // the map survives a trip through the clipboard
     h.action(Action::Redo);
     let s = h.core.session.as_ref().unwrap();
     let (owners, countries) = (s.state.owners.clone(), s.state.countries.clone());
     h.action(Action::Pause);
-    shot(&mut h, "19-editor-pause");
+    shot(&mut h, "22-editor-pause");
     h.action(Action::ExportMap);
     h.action(Action::Pause);
     h.action(Action::ImportMap);
     let s = h.core.session.as_ref().unwrap();
     assert_eq!(s.state.owners, owners);
     assert_eq!(s.state.countries, countries);
-    shot(&mut h, "20-imported");
+    shot(&mut h, "23-imported");
 }

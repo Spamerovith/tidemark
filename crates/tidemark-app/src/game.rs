@@ -181,7 +181,8 @@ impl Session {
             self.year,
             now_secs(),
         ));
-        self.tool = Tool::Wave;
+        // the first step is to pick an enemy
+        self.tool = Tool::Select;
         self.speed = 1;
         self.dirty = true;
     }
@@ -282,7 +283,9 @@ impl Session {
             s.goal = p.goal;
             s.year = p.start_year;
             s.difficulty = p.difficulty;
-            s.tool = Tool::Wave;
+        }
+        if let Some(p) = &mut s.play {
+            p.ensure_forces(&world.pack, &s.state);
         }
         s.active = g
             .active_country

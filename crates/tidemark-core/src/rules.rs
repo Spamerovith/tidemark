@@ -92,11 +92,14 @@ pub struct War {
     /// The side that declared.
     pub a: CountryId,
     pub b: CountryId,
+    #[serde(default)]
     pub started: f32,
     /// Week of the latest fighting.
     pub last: f32,
     /// Soldiers lost by `a` and `b`.
+    #[serde(default)]
     pub losses_a: f32,
+    #[serde(default)]
     pub losses_b: f32,
 }
 
@@ -187,6 +190,9 @@ pub struct PlayState {
     ai_clock: f32,
     #[serde(default)]
     pocket_clock: f32,
+    /// Area of every country at the start.
+    #[serde(default)]
+    initial_area: Vec<f32>,
 }
 
 /// What an attack would involve.
@@ -320,6 +326,7 @@ impl PlayState {
             rng: seed | 1,
             ai_clock: 0.0,
             pocket_clock: 0.0,
+            initial_area: areas(pack, state),
         }
     }
 
@@ -436,6 +443,11 @@ impl PlayState {
             let fresh = starting_forces(pack, state, self.start_year);
             let have = self.forces.len();
             self.forces.extend_from_slice(&fresh[have..]);
+        }
+        if self.initial_area.len() < state.countries.len() {
+            let now = areas(pack, state);
+            let have = self.initial_area.len();
+            self.initial_area.extend_from_slice(&now[have..]);
         }
         if self.capitals.len() < state.countries.len() {
             self.capitals.resize(state.countries.len(), [0.0, 0.0]);
@@ -667,7 +679,8 @@ impl PlayState {
             *fronts.entry(o.attacker).or_default() += 1.0;
             *fronts.entry(o.defender).or_default() += 1.0;
         }
-        let mut fallen: Vec<(CountryId, CountryId)> = Vec::new();
+        // (country, victor, capital just taken)
+        let mut fallen: Vec<(CountryId, CountryId, bool)> = Vec::new();
         let mut i = 0;
         while i < self.offensives.len() {
             let (att, def) = (self.offensives[i].attacker, self.offensives[i].defender);
@@ -710,7 +723,7 @@ impl PlayState {
             let speed = if ratio < 0.6 {
                 0.0
             } else {
-                7_000.0 * (ratio - 0.35).min(4.0) * mobility
+                11_000.0 * (ratio - 0.35).min(4.0) * mobility
             };
 
             // losses on both sides
@@ -766,7 +779,7 @@ impl PlayState {
                 let Some((_, _, p)) = next else { break };
                 let capital =
                     def != NO_COUNTRY && province_contains(pack, p, self.capitals[def as usize]);
-                let need = (pack.provinces[p as usize].area_km2 * 0.6 + 2_500.0)
+                let need = (pack.provinces[p as usize].area_km2 * 0.45 + 2_000.0)
                     * if capital { 2.0 } else { 1.0 };
                 let o = &mut self.offensives[i];
                 if o.progress < need {
@@ -783,7 +796,7 @@ impl PlayState {
                 f.troops < f.initial_troops * 0.04 && f.initial_troops > 0.0
             };
             if capital_taken || collapsed {
-                fallen.push((def, att));
+                fallen.push((def, att, !collapsed));
             }
             let o = &self.offensives[i];
             if o.stalled > STALL_LIMIT || self.forces[att as usize].troops < 500.0 {
@@ -798,8 +811,15 @@ impl PlayState {
                 i += 1;
             }
         }
-        for (country, to) in fallen {
-            self.capitulate(state, country, to, tick);
+        let area = areas(pack, state);
+        for (country, to, by_capital) in fallen {
+            // losing the capital alone is not the end while most land is held
+            let c = country as usize;
+            let kept = area.get(c).copied().unwrap_or(0.0)
+                / self.initial_area.get(c).copied().unwrap_or(0.0).max(1.0);
+            if !by_capital || kept < 0.67 {
+                self.capitulate(state, country, to, tick);
+            }
         }
     }
 
@@ -1061,6 +1081,10 @@ impl PlayState {
         }
         let flows = f.flows(true);
         let fuel_ok = flows.fuel_in > flows.fuel_out;
+        // keep a reserve and stop at twice the starting army
+        if f.troops > f.initial_troops * 2.0 + 20_000.0 && roll < 0.45 {
+            return;
+        }
         let unit = if roll < 0.45 {
             Unit::Troops
         } else if roll < 0.62 && fuel_ok {
@@ -1072,10 +1096,8 @@ impl PlayState {
         } else {
             Unit::Troops
         };
-        for _ in 0..if war { 4 } else { 1 } {
-            if !f.buy(unit) {
-                break;
-            }
+        if (war && tech_roll < 0.5) || roll < 0.12 {
+            f.buy(unit);
         }
     }
 
@@ -1086,10 +1108,7 @@ impl PlayState {
         let area = areas(pack, state);
         let player = self.player;
         let mine = area.get(player as usize).copied().unwrap_or(0.0);
-        let capital_lost = province_at(pack, self.capitals[player as usize])
-            .map(|p| state.owner(p) != player)
-            .unwrap_or(false);
-        if mine <= 0.0 || capital_lost {
+        if mine <= 0.0 {
             self.outcome = Some(Outcome::Defeat);
             return;
         }
@@ -1218,6 +1237,20 @@ mod tests {
         state.owners[0] = 1;
         play.advance(&mut pack, &mut state, 0.1);
         assert_eq!(play.outcome, Some(Outcome::Defeat));
+    }
+
+    #[test]
+    fn a_game_saved_by_the_previous_version_still_loads() {
+        let old = r#"{"player":0,"difficulty":"Normal","goal":"Free","start_year":2026,
+            "weeks":12.5,"power":[10.0,20.0],"capitals":[[5.0,5.0],[15.0,5.0]],
+            "wars":[{"a":0,"b":1,"last":3.0}],"pending":[],"outcome":null,
+            "rng":7,"ai_clock":0.1}"#;
+        let mut play: PlayState = serde_json::from_str(old).unwrap();
+        let pack = tiny_pack();
+        let state = MapState::from_pack(&pack);
+        play.ensure_forces(&pack, &state);
+        assert_eq!(play.forces.len(), 2);
+        assert!(play.at_war(0, 1));
     }
 
     #[test]

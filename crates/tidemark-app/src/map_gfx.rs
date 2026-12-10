@@ -88,6 +88,10 @@ pub struct MapGfx {
     owner_tex: wgpu::Texture,
     lods: Vec<LodGpu>,
     selection: Option<(u32, Mesh)>,
+    /// Per country: 1 the player, 2 at war with the player.
+    pub sides: Vec<u8>,
+    /// Provinces being fought over (sorted).
+    pub marked: Vec<u32>,
     colors: Vec<[u8; 4]>,
     owners: Vec<u32>,
 }
@@ -429,6 +433,8 @@ impl MapGfx {
             owner_tex,
             lods,
             selection: None,
+            sides: Vec::new(),
+            marked: Vec::new(),
             colors: vec![[0; 4]; (TEX_W * rows) as usize],
             owners: vec![NONE; (TEX_W * rows) as usize],
         };
@@ -445,8 +451,7 @@ impl MapGfx {
     /// Re-upload every province colour and owner (after load or colour edits).
     pub fn refresh_all(&mut self, queue: &wgpu::Queue, state: &MapState) {
         for (i, &o) in state.owners.iter().enumerate().take(self.colors.len()) {
-            self.colors[i] = fill_color(o, state);
-            self.owners[i] = if o == NO_COUNTRY { NONE } else { o as u32 };
+            self.paint(i, o, state);
         }
         let rows = (self.colors.len() as u32) / TEX_W;
         self.upload_rows(queue, 0, rows);
@@ -461,12 +466,37 @@ impl MapGfx {
         let mut r1 = 0;
         for &p in provinces {
             let o = state.owners[p as usize];
-            self.colors[p as usize] = fill_color(o, state);
-            self.owners[p as usize] = if o == NO_COUNTRY { NONE } else { o as u32 };
+            self.paint(p as usize, o, state);
             r0 = r0.min(p / TEX_W);
             r1 = r1.max(p / TEX_W + 1);
         }
         self.upload_rows(queue, r0, r1);
+    }
+
+    /// Colour and owner texel of one province. The war side is stored in the
+    /// high half of the owner so the shader can draw front lines.
+    fn paint(&mut self, p: usize, o: u16, state: &MapState) {
+        let side = self.sides.get(o as usize).copied().unwrap_or(0);
+        let mut c = fill_color(o, state);
+        let tint = |c: &mut [u8; 4], to: [u8; 3], k: f32| {
+            for i in 0..3 {
+                c[i] = (c[i] as f32 + (to[i] as f32 - c[i] as f32) * k).round() as u8;
+            }
+        };
+        match side {
+            1 => tint(&mut c, [0x6E, 0x8F, 0x86], 0.45),
+            2 => tint(&mut c, [0xB4, 0x52, 0x48], 0.62),
+            _ => {}
+        }
+        if self.marked.binary_search(&(p as u32)).is_ok() {
+            tint(&mut c, [0xF0, 0xC0, 0x70], 0.42);
+        }
+        self.colors[p] = c;
+        self.owners[p] = if o == NO_COUNTRY {
+            NONE
+        } else {
+            o as u32 | ((side as u32) << 16)
+        };
     }
 
     fn upload_rows(&self, queue: &wgpu::Queue, r0: u32, r1: u32) {
@@ -611,6 +641,10 @@ impl MapGfx {
         pass.set_pipeline(&self.line_pipe);
         pass.set_vertex_buffer(0, lod.lines.vb.slice(..));
         pass.set_index_buffer(lod.lines.ib.slice(..), wgpu::IndexFormat::Uint32);
+        pass.set_bind_group(1, &self.bind1, &[self.pass_stride]);
+        if self.sides.contains(&2) {
+            pass.draw_indexed(0..lod.lines.n, 0, copies.clone());
+        }
         pass.set_bind_group(1, &self.bind1, &[0]);
         pass.draw_indexed(0..lod.lines.n, 0, copies.clone());
         if let Some((_, sel)) = &self.selection {

@@ -159,11 +159,11 @@ impl Unit {
     /// Price of one batch, $bn.
     fn base_price(self) -> f32 {
         match self {
-            Unit::Troops => 0.35,
-            Unit::Tanks => 0.40,
-            Unit::ElectricTanks => 0.55,
-            Unit::Aircraft => 0.80,
-            Unit::Drones => 0.012,
+            Unit::Troops => 1.2,
+            Unit::Tanks => 0.7,
+            Unit::ElectricTanks => 0.9,
+            Unit::Aircraft => 1.4,
+            Unit::Drones => 0.02,
         }
     }
 
@@ -336,7 +336,7 @@ impl Forces {
     pub fn flows(&self, at_war: bool) -> Flows {
         let tempo: f32 = if at_war { 1.0 } else { 0.3 };
         let logistics = if self.has(Tech::Logistics) { 0.8 } else { 1.0 };
-        let income = self.gdp * 0.05 / 52.0 * if at_war { 1.5 } else { 1.0 };
+        let income = self.gdp * 0.022 / 52.0 * if at_war { 1.5 } else { 1.0 };
         let upkeep = (self.troops / 10_000.0 * 0.0035
             + (self.tanks + self.e_tanks) / 50.0 * 0.002
             + self.aircraft / 10.0 * 0.006)
@@ -447,9 +447,9 @@ impl Forces {
             self.money = 0.0;
             self.troops *= 1.0 - (0.01 * weeks).min(0.5);
         }
-        self.money = self.money.min(self.gdp * 0.1 + 5.0);
+        self.money = self.money.min(self.gdp * 0.02 + 3.0);
         self.fuel = (self.fuel + (f.fuel_in - f.fuel_out) * weeks).clamp(0.0, self.max_fuel());
-        self.manpower = (self.manpower + self.population * 40.0 * weeks).min(self.population * 6e4);
+        self.manpower = (self.manpower + self.population * 40.0 * weeks).min(self.population * 3e4);
         if let Some(t) = self.researching {
             self.research_points += self.research_rate() * weeks;
             if self.research_points >= t.cost() {
@@ -638,11 +638,11 @@ pub fn starting_forces(pack: &WorldPack, state: &MapState, year: u32) -> Vec<For
                 gdp: gdp * e[4],
                 oil: oil * e[6] * 0.35,
                 power: power * e[5] * 0.12,
-                manpower: pop * 3e4,
+                manpower: pop * 1.2e4,
                 initial_troops: troops,
                 ..Forces::default()
             };
-            f.money = f.gdp * 0.008 + 0.3;
+            f.money = f.gdp * 0.0025 + 0.3;
             f.fuel = f.max_fuel() * 0.7;
             if year >= 2000 {
                 if f.drones > 0.0 {
