@@ -18,6 +18,17 @@ pub enum Action {
     MakeActive,
     Undo,
     Redo,
+    // scenarios and play
+    CloseScenarios,
+    StartScenario(u8),
+    CycleDifficulty,
+    CycleSpeed,
+    CycleBrush,
+    KeepPlaying,
+    // editor
+    NewCountry,
+    CycleColor,
+    Annex,
     // overlays
     Resume,
     Save,

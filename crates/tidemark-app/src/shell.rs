@@ -316,6 +316,7 @@ impl Shell {
         match g {
             Gesture::Down { pos } => {
                 core.camera.stop();
+                core.stroke_abort();
                 self.target = match core.ui.hit_test(pos).copied() {
                     Some(h) if h.disabled => Target::Blocked,
                     Some(h) => {
@@ -325,6 +326,9 @@ impl Shell {
                     None if core.ui.screen == Screen::Map => Target::Map,
                     None => Target::None,
                 };
+                if self.target == Target::Map {
+                    core.stroke_begin(pos);
+                }
             }
             Gesture::Cancel => {
                 core.ui.set_pressed(None);
@@ -340,6 +344,7 @@ impl Shell {
                     }
                 }
                 Target::Map => {
+                    core.stroke_abort();
                     if matches!(g, Gesture::DoubleTap { .. }) {
                         core.camera.animate_zoom(pos, 2.2, 0.32);
                     } else {
@@ -350,20 +355,29 @@ impl Shell {
             },
             Gesture::Pan { delta } => {
                 if self.target == Target::Map {
-                    core.camera.pan_px(delta);
+                    if core.drawing.is_some() {
+                        core.stroke_move(delta);
+                    } else {
+                        core.camera.pan_px(delta);
+                    }
                 }
             }
             Gesture::Zoom { at, factor } => {
                 if self.target == Target::Map {
+                    // a second finger: this is a pinch, not a stroke
+                    core.stroke_abort();
                     core.camera.zoom_at(at, factor);
                 }
             }
             Gesture::Fling { velocity } => {
-                if self.target == Target::Map {
+                if self.target == Target::Map && core.drawing.is_none() {
                     core.camera.fling(velocity);
                 }
             }
-            Gesture::Up { .. } => core.ui.set_pressed(None),
+            Gesture::Up { .. } => {
+                core.ui.set_pressed(None);
+                core.stroke_end();
+            }
         }
     }
 }

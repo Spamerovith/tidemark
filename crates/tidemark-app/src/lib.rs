@@ -12,6 +12,7 @@ pub fn version() -> String {
 pub mod actions;
 pub mod anim;
 pub mod app;
+pub mod app_play;
 pub mod camera;
 pub mod game;
 pub mod gpu;
@@ -20,6 +21,7 @@ pub mod input;
 pub mod labels;
 pub mod map_gfx;
 pub mod platform;
+pub mod play_ui;
 pub mod render;
 pub mod screens;
 pub mod shell;

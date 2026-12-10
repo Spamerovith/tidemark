@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::pack::{WorldPack, NO_COUNTRY};
-use crate::state::MapState;
+use crate::rules::PlayState;
+use crate::split::Cut;
+use crate::state::{CountryState, MapState};
 
 pub const SAVE_FORMAT: u32 = 1;
 
@@ -30,6 +32,26 @@ pub struct SaveGame {
     pub owners: BTreeMap<String, String>,
     /// Country tag -> colour "#rrggbb", only where it differs from the pack.
     pub colors: BTreeMap<String, String>,
+    /// Countries that are not in the pack (editor and scenarios), in order.
+    #[serde(default)]
+    pub new_countries: Vec<SavedCountry>,
+    /// Country tag -> name, only where it differs from the pack.
+    #[serde(default)]
+    pub names: BTreeMap<String, String>,
+    /// Province splits, replayed before owners are applied.
+    #[serde(default)]
+    pub cuts: Vec<Cut>,
+    /// Running game, if one was started.
+    #[serde(default)]
+    pub play: Option<PlayState>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedCountry {
+    pub tag: String,
+    pub name: String,
+    /// "#rrggbb"
+    pub color: String,
 }
 
 #[derive(Debug)]
@@ -90,6 +112,23 @@ impl SaveGame {
                 colors.insert(c.tag.clone(), color_hex(c.color));
             }
         }
+        let new_countries = state
+            .countries
+            .iter()
+            .skip(pack.countries.len())
+            .map(|c| SavedCountry {
+                tag: c.tag.clone(),
+                name: c.name.clone(),
+                color: color_hex(c.color),
+            })
+            .collect();
+        let names = state
+            .countries
+            .iter()
+            .zip(&pack.countries)
+            .filter(|(c, d)| c.name != d.name)
+            .map(|(c, _)| (c.tag.clone(), c.name.clone()))
+            .collect();
         SaveGame {
             format: SAVE_FORMAT,
             pack_id: pack_id.to_string(),
@@ -100,13 +139,25 @@ impl SaveGame {
             camera: [0.0, 0.0, 1.0],
             owners,
             colors,
+            new_countries,
+            names,
+            cuts: Vec::new(),
+            play: None,
         }
     }
 
-    /// Rebuild a state from the pack plus this save.
+    /// Rebuild a state from the pack plus this save. The saved cuts must
+    /// already be replayed onto `pack` (see [`crate::split::replay`]).
     pub fn restore(&self, pack: &WorldPack) -> (MapState, ApplyReport) {
         let mut state = MapState::from_pack(pack);
         let mut rep = ApplyReport::default();
+        for c in &self.new_countries {
+            state.countries.push(CountryState {
+                tag: c.tag.clone(),
+                name: c.name.clone(),
+                color: parse_hex(&c.color).unwrap_or([128, 128, 128]),
+            });
+        }
         let key_index: std::collections::HashMap<&str, usize> = pack
             .provinces
             .iter()
@@ -124,6 +175,11 @@ impl SaveGame {
                 state.owners[pi] = c;
             } else {
                 rep.unknown_countries.push(tag.clone());
+            }
+        }
+        for (tag, name) in &self.names {
+            if let Some(c) = state.country_by_tag(tag) {
+                state.countries[c as usize].name = name.clone();
             }
         }
         for (tag, hex) in &self.colors {

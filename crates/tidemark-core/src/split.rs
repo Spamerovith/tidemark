@@ -208,7 +208,10 @@ fn shapes_area(s: &Shapes) -> f64 {
 
 fn contours_area(c: &[Contour]) -> f64 {
     let empty: Vec<Contour> = Vec::new();
-    shapes_area(&c.to_vec().overlay(&empty, OverlayRule::Subject, FillRule::EvenOdd))
+    shapes_area(
+        &c.to_vec()
+            .overlay(&empty, OverlayRule::Subject, FillRule::EvenOdd),
+    )
 }
 
 /// Which provinces the stroke would take, ordered along the stroke.
@@ -262,7 +265,11 @@ pub fn cover(pack: &WorldPack, stroke: &Stroke, eligible: impl Fn(u32) -> bool) 
             split,
         });
     }
-    out.sort_by(|a, b| a.along.total_cmp(&b.along).then(a.province.cmp(&b.province)));
+    out.sort_by(|a, b| {
+        a.along
+            .total_cmp(&b.along)
+            .then(a.province.cmp(&b.province))
+    });
     out
 }
 
@@ -437,7 +444,8 @@ fn add_shapes(lod: &mut Lod, province: u32, shapes: &Shapes) -> [u32; 2] {
             }
         }
         debug_assert_eq!(flat.len() / 2, lod.verts.len() - base as usize);
-        lod.indices.extend(tris.into_iter().map(|i| base + i as u32));
+        lod.indices
+            .extend(tris.into_iter().map(|i| base + i as u32));
     }
     [first, lod.rings.len() as u32 - first]
 }

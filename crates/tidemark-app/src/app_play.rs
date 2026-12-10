@@ -1,0 +1,373 @@
+//! Drawing strokes, running the game clock and the editor's country tools.
+
+use tidemark_core::geom::P2;
+use tidemark_core::pack::NO_COUNTRY;
+use tidemark_core::palette;
+use tidemark_core::rules::{AttackError, Goal};
+use tidemark_core::scenario;
+use tidemark_core::split::{self, Cut, Stroke};
+use tidemark_core::state::{Changed, CountryState, Edit};
+
+use crate::app::Core;
+use crate::game::{Mode, Session, Tool};
+use crate::screens::{Overlay, Screen};
+use crate::strings::{tr, trf};
+
+/// Stroke width presets, logical px.
+pub const BRUSH_PX: [f32; 3] = [18.0, 32.0, 56.0];
+/// Game speed multipliers.
+pub const SPEEDS: [f32; 4] = [0.0, 1.0, 2.0, 4.0];
+/// Seconds between mesh rebuilds caused by the AI.
+const REBUILD_PERIOD: f32 = 0.8;
+
+/// A line being drawn by the finger, in physical screen px.
+#[derive(Clone, Debug, Default)]
+pub struct Drawing {
+    pub points: Vec<[f32; 2]>,
+}
+
+/// The glowing front of an attack, travelling along its stroke (map space).
+#[derive(Clone, Debug)]
+pub struct Wave {
+    pub points: Vec<P2>,
+    pub width: f32,
+    /// 0..1 along the stroke.
+    pub t: f32,
+}
+
+impl Core {
+    /// True if a one-finger drag on the map should draw instead of pan.
+    pub fn wave_ready(&self) -> bool {
+        if self.ui.screen != Screen::Map {
+            return false;
+        }
+        let Some(s) = &self.session else { return false };
+        if s.tool != Tool::Wave {
+            return false;
+        }
+        match s.mode {
+            Mode::Editor => s.active.is_some(),
+            Mode::Play => s.play.as_ref().is_some_and(|p| p.outcome.is_none()),
+        }
+    }
+
+    /// Start drawing. A drag only draws when it begins on the active
+    /// country's land; anywhere else it moves the map as usual.
+    pub fn stroke_begin(&mut self, pos: [f32; 2]) -> bool {
+        self.drawing = None;
+        if !self.wave_ready() {
+            return false;
+        }
+        let Some(s) = &self.session else { return false };
+        if s.mode == Mode::Play {
+            let p = self.camera.to_map(pos);
+            let own = self
+                .world
+                .hit(p)
+                .is_some_and(|h| Some(s.owner_of(h)) == s.active);
+            if !own {
+                return false;
+            }
+        }
+        self.drawing = Some(Drawing { points: vec![pos] });
+        true
+    }
+
+    pub fn stroke_move(&mut self, delta: [f32; 2]) {
+        if let Some(d) = &mut self.drawing {
+            if let Some(&last) = d.points.last() {
+                d.points.push([last[0] + delta[0], last[1] + delta[1]]);
+            }
+        }
+    }
+
+    pub fn stroke_abort(&mut self) {
+        self.drawing = None;
+    }
+
+    /// The finger was lifted: attack along the drawn line.
+    pub fn stroke_end(&mut self) {
+        let Some(d) = self.drawing.take() else { return };
+        let length: f32 = d
+            .points
+            .windows(2)
+            .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+            .sum();
+        if length < 24.0 * self.camera.dpr {
+            return;
+        }
+        let brush = self.session.as_ref().map(|s| s.brush).unwrap_or(1) as usize;
+        let width = BRUSH_PX[brush.min(2)] * self.camera.dpr / self.camera.zoom;
+        let points: Vec<P2> = d.points.iter().map(|&p| self.camera.to_map(p)).collect();
+        self.attack(Stroke::new(&points, width));
+    }
+
+    /// Attack (play) or repaint (editor) the strip under a stroke in map space.
+    pub fn attack(&mut self, stroke: Stroke) {
+        let Some(s) = &mut self.session else { return };
+        let Some(active) = s.active else { return };
+        let wave = Wave {
+            points: stroke.points.clone(),
+            width: stroke.width,
+            t: 0.0,
+        };
+        match s.mode {
+            Mode::Play => {
+                let Some(play) = &mut s.play else { return };
+                let plan = match play.plan(&self.world.pack, &s.state, active, stroke, None) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        self.ui.toast(tr(match e {
+                            AttackError::NotFromOwnLand => "wave.from_home",
+                            AttackError::NoTarget => "wave.no_target",
+                            AttackError::NoPower => "wave.no_power",
+                        }));
+                        return;
+                    }
+                };
+                if let Some(cut) = play.execute(&mut self.world.pack, &mut s.state, &plan) {
+                    s.cuts.push(cut);
+                    self.world.reindex();
+                    self.geometry_dirty = true;
+                    self.gpu_dirty_all = true;
+                }
+                s.dirty = true;
+                if plan.unaffordable > 0 {
+                    self.ui.toast(tr("wave.ran_out"));
+                }
+                if s.speed == 0 {
+                    s.speed = 1;
+                }
+            }
+            Mode::Editor => {
+                let covers =
+                    split::cover(&self.world.pack, &stroke, |p| s.state.owner(p) != active);
+                if covers.is_empty() {
+                    self.ui.toast(tr("wave.no_target"));
+                    return;
+                }
+                let to_split: Vec<u32> = covers
+                    .iter()
+                    .filter(|c| c.split)
+                    .map(|c| c.province)
+                    .collect();
+                let keys: Vec<String> = to_split
+                    .iter()
+                    .map(|&p| self.world.pack.provinces[p as usize].key.clone())
+                    .collect();
+                let pieces = split::apply_cut(&mut self.world.pack, &stroke, &to_split);
+                for pc in &pieces {
+                    let o = s.state.owner(pc.parent);
+                    s.state.owners.push(o);
+                }
+                let targets: Vec<u32> = covers
+                    .iter()
+                    .filter_map(|c| match pieces.iter().find(|p| p.parent == c.province) {
+                        Some(p) => Some(p.child),
+                        None if c.split => None,
+                        None => Some(c.province),
+                    })
+                    .collect();
+                if !pieces.is_empty() {
+                    s.cuts.push(Cut {
+                        stroke,
+                        provinces: keys,
+                    });
+                    self.world.reindex();
+                    self.geometry_dirty = true;
+                    self.gpu_dirty_all = true;
+                }
+                let e: Edit = s.state.edit_set_owner(&targets, active);
+                let ch = s.history.commit(&mut s.state, e);
+                s.apply_changed(&self.world, &ch);
+                s.dirty = true;
+                self.mark(&ch);
+            }
+        }
+        self.waves.push(wave);
+        self.select(None);
+    }
+
+    /// Advance the running game and wave animations. True while they move.
+    pub fn tick_game(&mut self, dt: f32) -> bool {
+        for w in &mut self.waves {
+            w.t += dt / 1.4;
+        }
+        self.waves.retain(|w| w.t < 1.15);
+        let mut busy = !self.waves.is_empty() || self.drawing.is_some();
+        self.rebuild_wait = (self.rebuild_wait - dt).max(0.0);
+        self.warn_wait = (self.warn_wait - dt).max(0.0);
+
+        if self.ui.screen != Screen::Map
+            || self
+                .ui
+                .overlays
+                .iter()
+                .any(|o| !matches!(o, Overlay::Hints(_)))
+        {
+            return busy;
+        }
+        let Some(s) = &mut self.session else {
+            return busy;
+        };
+        let speed = SPEEDS[s.speed.min(3) as usize];
+        let Some(play) = &mut s.play else { return busy };
+        if play.outcome.is_some() || speed == 0.0 {
+            return busy;
+        }
+        busy = true;
+        let tick = play.advance(&mut self.world.pack, &mut s.state, dt * speed);
+        let outcome = play.outcome;
+        let player = play.player;
+        if !tick.cuts.is_empty() {
+            s.cuts.extend(tick.cuts);
+            self.world.reindex();
+            self.cuts_pending = true;
+        }
+        if self.cuts_pending && self.rebuild_wait == 0.0 {
+            self.cuts_pending = false;
+            self.rebuild_wait = REBUILD_PERIOD;
+            self.geometry_dirty = true;
+            self.gpu_dirty_all = true;
+        }
+        if !tick.changed.is_empty() {
+            let mine = tick
+                .changed
+                .iter()
+                .rev()
+                .find(|&&p| s.state.owner(p) == player)
+                .copied();
+            if let Some(p) = mine {
+                self.flash = Some((p, 0.0));
+            }
+            let ch = Changed {
+                provinces: tick.changed,
+                countries: Vec::new(),
+            };
+            s.apply_changed(&self.world, &ch);
+            self.gpu_dirty.extend_from_slice(&ch.provinces);
+        }
+        if let Some(&enemy) = tick.attacked_by.first() {
+            if self.warn_wait == 0.0 {
+                self.warn_wait = 10.0;
+                let name = s.country_name(enemy).to_string();
+                self.ui.toast(trf("wave.attacked", &[&name]));
+            }
+        }
+        if outcome.is_some() {
+            s.dirty = true;
+            self.drawing = None;
+            self.ui.push(Overlay::Outcome);
+        }
+        busy
+    }
+
+    pub fn start_scenario(&mut self, index: usize) {
+        let Some(sc) = scenario::SCENARIOS.get(index) else {
+            return;
+        };
+        self.world.restore(&[]);
+        let s = Session::scenario(&self.world, sc, self.settings.difficulty);
+        self.open_session(s, None);
+        self.ui.toast(tr("scenario.choose_country"));
+    }
+
+    /// After a victory or time-out the game can go on without a goal.
+    pub fn keep_playing(&mut self) {
+        if let Some(play) = self.session.as_mut().and_then(|s| s.play.as_mut()) {
+            play.goal = Goal::Free;
+            play.outcome = None;
+        }
+        self.ui.overlays.retain(|o| *o != Overlay::Outcome);
+    }
+
+    /// Editor: found a new country on the selected province.
+    pub fn new_country(&mut self) {
+        let Some(s) = &mut self.session else { return };
+        let Some(p) = s.selected else { return };
+        if s.state.countries.len() >= NO_COUNTRY as usize - 1 {
+            return;
+        }
+        let mut n = 1;
+        let (tag, name) = loop {
+            let tag = format!("U{n:02}");
+            if s.state.country_by_tag(&tag).is_none() {
+                break (tag, trf("editor.country_name", &[&n.to_string()]));
+            }
+            n += 1;
+        };
+        s.state.countries.push(CountryState {
+            tag,
+            name: name.clone(),
+            color: NEW_COLORS[(n - 1) % NEW_COLORS.len()],
+        });
+        let id = (s.state.countries.len() - 1) as u16;
+        s.recount(&self.world);
+        let e = s.state.edit_set_owner(&[p], id);
+        let ch = s.history.commit(&mut s.state, e);
+        s.apply_changed(&self.world, &ch);
+        s.active = Some(id);
+        s.tool = Tool::Paint;
+        self.gpu_dirty_all = true;
+        self.ui.toast(trf("toast.active", &[&name]));
+    }
+
+    /// Editor: next colour for the selected country.
+    pub fn cycle_color(&mut self) {
+        let Some(s) = &mut self.session else { return };
+        let Some(p) = s.selected else { return };
+        let c = s.owner_of(p);
+        if c == NO_COUNTRY {
+            return;
+        }
+        let from = s.state.countries[c as usize].color;
+        let all: Vec<[u8; 3]> = NEW_COLORS
+            .iter()
+            .chain(palette::COUNTRY_COLORS.iter())
+            .copied()
+            .collect();
+        let next = all
+            .iter()
+            .position(|&x| x == from)
+            .map(|i| (i + 1) % all.len())
+            .unwrap_or(0);
+        let e = Edit::SetColor {
+            country: c,
+            from,
+            to: all[next],
+        };
+        let ch = s.history.commit(&mut s.state, e);
+        s.apply_changed(&self.world, &ch);
+        self.mark(&ch);
+    }
+
+    /// Editor: give the whole country under the selection to the active one.
+    pub fn annex(&mut self) {
+        let Some(s) = &mut self.session else { return };
+        let (Some(p), Some(active)) = (s.selected, s.active) else {
+            return;
+        };
+        let from = s.owner_of(p);
+        if from == active || from == NO_COUNTRY {
+            return;
+        }
+        let all: Vec<u32> = (0..s.state.owners.len() as u32)
+            .filter(|&i| s.state.owner(i) == from)
+            .collect();
+        let e = s.state.edit_set_owner(&all, active);
+        let ch = s.history.commit(&mut s.state, e);
+        s.apply_changed(&self.world, &ch);
+        self.mark(&ch);
+    }
+}
+
+const NEW_COLORS: [[u8; 3]; 8] = [
+    [0xB0, 0x55, 0x55],
+    [0xA8, 0x8A, 0x50],
+    [0x52, 0x89, 0x6A],
+    [0x4C, 0x86, 0xB8],
+    [0x7D, 0x74, 0xA3],
+    [0xB8, 0x6A, 0x86],
+    [0x3F, 0x96, 0x9A],
+    [0x9C, 0x6E, 0x54],
+];

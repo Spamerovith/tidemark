@@ -8,7 +8,10 @@ use tidemark_core::pack::NO_COUNTRY;
 
 use crate::actions::Action;
 use crate::anim::{Spring, Tween};
+use crate::app_play::{Drawing, Wave};
+use crate::camera::Camera;
 use crate::game::{Mode, Session, Settings, Tool, World};
+use crate::play_ui;
 use crate::strings::{group_digits, provinces_word, tr, trf};
 use crate::ui::icons::{Icon, IconCache};
 use crate::ui::layout::{self, Content, El, Hit, Visual};
@@ -29,6 +32,8 @@ pub enum Overlay {
     Layers,
     Hints(u8),
     Update,
+    Scenarios,
+    Outcome,
 }
 
 pub struct Toast {
@@ -181,6 +186,9 @@ pub struct View<'a> {
     pub session: Option<&'a Session>,
     pub settings: &'a Settings,
     pub updater: &'a crate::update::Updater,
+    pub camera: &'a Camera,
+    pub drawing: Option<&'a Drawing>,
+    pub waves: &'a [Wave],
     /// Logical screen size.
     pub size: [f32; 2],
     pub dpr: f32,
@@ -195,7 +203,7 @@ fn round_btn(icon: Icon, size: f32, a: Action) -> El {
         .child(El::icon(icon, 22.0, 1.8, theme::TEXT))
 }
 
-fn primary_btn(icon: Icon, label: &str, h: f32, a: Action) -> El {
+pub(crate) fn primary_btn(icon: Icon, label: &str, h: f32, a: Action) -> El {
     El::row()
         .height(h)
         .center()
@@ -212,7 +220,7 @@ fn primary_btn(icon: Icon, label: &str, h: f32, a: Action) -> El {
         ))
 }
 
-fn secondary_btn(icon: Icon, label: &str, h: f32, a: Action) -> El {
+pub(crate) fn secondary_btn(icon: Icon, label: &str, h: f32, a: Action) -> El {
     El::row()
         .height(h)
         .center()
@@ -224,7 +232,7 @@ fn secondary_btn(icon: Icon, label: &str, h: f32, a: Action) -> El {
         .child(El::text(label, 15.0, 700, theme::TEXT))
 }
 
-fn full(size: [f32; 2]) -> El {
+pub(crate) fn full(size: [f32; 2]) -> El {
     El::new(Style {
         size: Size {
             width: length(size[0]),
@@ -323,7 +331,7 @@ fn dock_btn(icon: Icon, label: &str, active: bool, a: Action) -> El {
         theme::TEXT
     };
     let mut e = El::col()
-        .size(66.0, 64.0)
+        .size(64.0, 64.0)
         .center()
         .gap(4.0)
         .on(a)
@@ -347,7 +355,13 @@ pub fn build_map(ui: &Ui, v: &View) -> El {
                 s.country_name(c).to_string(),
                 trf(
                     "plate.provinces",
-                    &[tr("era.today"), &format!("{n} {}", provinces_word(n))],
+                    &[
+                        &match &s.play {
+                            Some(p) => trf("plate.year", &[&p.year().to_string()]),
+                            None => s.era.clone(),
+                        },
+                        &format!("{n} {}", provinces_word(n)),
+                    ],
                 ),
             )
         }
@@ -398,12 +412,17 @@ pub fn build_map(ui: &Ui, v: &View) -> El {
                         round_btn(Icon::Undo, 44.0, Action::Undo).disabled(!s.history.can_undo()),
                         round_btn(Icon::Redo, 44.0, Action::Redo).disabled(!s.history.can_redo()),
                     ]
+                } else if s.play.is_some() {
+                    vec![play_ui::speed_button(s.speed)]
                 } else {
                     vec![]
                 }),
         );
 
     let mut root = full(v.size).child(top);
+    if let Some(p) = play_ui::power_plate(ui, v) {
+        root = root.child(p);
+    }
 
     // province card
     if let Some(p) = s.selected {
@@ -418,7 +437,7 @@ pub fn build_map(ui: &Ui, v: &View) -> El {
         let area = trf("card.area", &[&group_digits(prov.area_km2.round() as u64)]);
         let (icon, hint) = match (s.mode, s.tool) {
             (Mode::Editor, Tool::Paint) => (Icon::Brush, tr("card.hint_paint").to_string()),
-            (Mode::Editor, Tool::Select) => (Icon::Cursor, format!("{owner_name} · {area}")),
+            (Mode::Editor, _) => (Icon::Cursor, format!("{owner_name} · {area}")),
             (Mode::Play, _) => (Icon::Wave, format!("{owner_name} · {area}")),
         };
         let mut card = El::col()
@@ -454,7 +473,8 @@ pub fn build_map(ui: &Ui, v: &View) -> El {
                             .child(El::icon(Icon::Close, 20.0, 1.8, theme::TEXT_DIM)),
                     ),
             );
-        if owner != NO_COUNTRY && s.active != Some(owner) {
+        let can_choose = s.mode == Mode::Editor || s.play.is_none();
+        if owner != NO_COUNTRY && s.active != Some(owner) && can_choose {
             let label = match s.mode {
                 Mode::Editor => tr("card.paint_as").to_string(),
                 Mode::Play => trf("card.play_as", &[&owner_name]),
@@ -479,13 +499,36 @@ pub fn build_map(ui: &Ui, v: &View) -> El {
                     ))
                     .child(El::text(label, 14.0, 800, theme::ACCENT_INK)),
             );
-        } else if owner != NO_COUNTRY {
+        } else if owner != NO_COUNTRY && s.active == Some(owner) {
             card = card.child(
                 El::row()
                     .gap(8.0)
                     .child(El::icon(Icon::Check, 16.0, 2.2, theme::ACCENT))
                     .child(El::text(tr("card.active"), 12.0, 700, theme::ACCENT)),
             );
+        }
+        if s.mode == Mode::Editor {
+            let mut tools = El::row().gap(8.0).style(|st| st.margin.right = length(8.0));
+            tools = tools.child(
+                secondary_btn(
+                    Icon::Flag,
+                    tr("editor.new_country"),
+                    40.0,
+                    Action::NewCountry,
+                )
+                .grow(),
+            );
+            if owner != NO_COUNTRY {
+                tools = tools.child(
+                    secondary_btn(Icon::Brush, tr("editor.color"), 40.0, Action::CycleColor).grow(),
+                );
+                if s.active.is_some() && s.active != Some(owner) {
+                    tools = tools.child(
+                        secondary_btn(Icon::Check, tr("editor.annex"), 40.0, Action::Annex).grow(),
+                    );
+                }
+            }
+            card = card.child(tools);
         }
         let (left, w) = centered_width(v.size, 16.0, 440.0);
         root = root.child(
@@ -496,36 +539,47 @@ pub fn build_map(ui: &Ui, v: &View) -> El {
     }
 
     // dock
-    let tools: [(Icon, &str, bool, Action); 4] = match s.mode {
-        Mode::Editor => [
-            (
-                Icon::Cursor,
-                tr("dock.select"),
-                s.tool == Tool::Select,
-                Action::ToolSelect,
-            ),
-            (
+    let select = (
+        Icon::Cursor,
+        tr("dock.select"),
+        s.tool == Tool::Select,
+        Action::ToolSelect,
+    );
+    let wave = (
+        Icon::Wave,
+        match s.mode {
+            Mode::Editor => tr("dock.strip"),
+            Mode::Play => tr("dock.wave"),
+        },
+        s.tool == Tool::Wave,
+        Action::ToolWave,
+    );
+    let width = (
+        Icon::Sliders,
+        play_ui::brush_label(s.brush),
+        false,
+        Action::CycleBrush,
+    );
+    let layers = (Icon::Layers, tr("dock.layers"), false, Action::ToolLayers);
+    let menu = (Icon::Menu, tr("dock.menu"), false, Action::Pause);
+    let tools: Vec<(Icon, &str, bool, Action)> = match s.mode {
+        Mode::Editor => {
+            let paint = (
                 Icon::Brush,
                 tr("dock.paint"),
                 s.tool == Tool::Paint,
                 Action::ToolPaint,
-            ),
-            (Icon::Layers, tr("dock.layers"), false, Action::ToolLayers),
-            (Icon::Menu, tr("dock.menu"), false, Action::Pause),
-        ],
-        Mode::Play => [
-            (
-                Icon::Cursor,
-                tr("dock.select"),
-                s.tool == Tool::Select,
-                Action::ToolSelect,
-            ),
-            (Icon::Wave, tr("dock.wave"), false, Action::ToolWave),
-            (Icon::Layers, tr("dock.layers"), false, Action::ToolLayers),
-            (Icon::Menu, tr("dock.menu"), false, Action::Pause),
-        ],
+            );
+            if s.tool == Tool::Wave {
+                vec![select, paint, wave, width, menu]
+            } else {
+                vec![select, paint, wave, layers, menu]
+            }
+        }
+        Mode::Play => vec![select, wave, width, layers, menu],
     };
-    let dock_w = 66.0 * 4.0 + 4.0 * 3.0 + 12.0;
+    let n = tools.len() as f32;
+    let dock_w = 64.0 * n + 4.0 * (n - 1.0) + 12.0;
     let slide = (1.0 - ui.screen_in.eased()) * 30.0;
     let dock = El::row()
         .abs(
@@ -545,14 +599,14 @@ pub fn build_map(ui: &Ui, v: &View) -> El {
     root.child(dock)
 }
 
-fn backdrop(size: [f32; 2], a: f32) -> El {
+pub(crate) fn backdrop(size: [f32; 2], a: f32) -> El {
     full(size)
         .abs(Some(0.0), None, None, Some(0.0))
         .solid([5.0 / 255.0, 8.0 / 255.0, 15.0 / 255.0, 0.55 * a], 0.0)
         .on(Action::Backdrop)
 }
 
-fn sheet(size: [f32; 2], max_w: f32, k: f32) -> (El, f32, f32) {
+pub(crate) fn sheet(size: [f32; 2], max_w: f32, k: f32) -> (El, f32, f32) {
     let (left, w) = centered_width(size, 24.0, max_w);
     let e = El::col()
         .glass(28.0)
@@ -564,7 +618,7 @@ fn sheet(size: [f32; 2], max_w: f32, k: f32) -> (El, f32, f32) {
     (e, left, w)
 }
 
-fn title(t: &str) -> El {
+pub(crate) fn title(t: &str) -> El {
     El::text(t, 20.0, 800, theme::TEXT)
         .centered_text()
         .style(|s| s.margin.bottom = length(4.0))
@@ -611,6 +665,12 @@ pub fn build_overlay(ui: &Ui, v: &View, o: Overlay) -> El {
     let [_, _, b, _] = ui.insets;
     let mut root = full(v.size);
     match o {
+        Overlay::Scenarios => {
+            root = play_ui::scenarios_sheet(ui, v, k);
+        }
+        Overlay::Outcome => {
+            root = play_ui::outcome_sheet(ui, v, k);
+        }
         Overlay::Pause => {
             let (sh, left, _) = sheet(v.size, 360.0, k);
             let sh = sh
@@ -968,6 +1028,7 @@ pub fn build_layers(
         }
         Screen::Map => {
             map_gradients(&mut layers[0], v.size, v.dpr);
+            play_ui::draw_strokes(v, &mut layers[0]);
             if v.session.is_some() {
                 let root = build_map(ui, v);
                 layout::render(
@@ -1011,6 +1072,9 @@ pub fn build_layers(
             hits.extend(h);
         }
     }
+    // below the power plate while a game is running
+    let playing = ui.screen == Screen::Map && v.session.is_some_and(|s| s.play.is_some());
+    let toast_top = if playing { 166.0 } else { 76.0 };
     if let Some(t) = &ui.toast {
         let a = (t.age / 0.18)
             .min(1.0)
@@ -1030,7 +1094,7 @@ pub fn build_layers(
         let root = full(v.size).child(
             El::row()
                 .abs(
-                    Some(ui.insets[0] + 76.0 - (1.0 - a) * 10.0),
+                    Some(ui.insets[0] + toast_top - (1.0 - a) * 10.0),
                     Some(0.0),
                     None,
                     Some(0.0),

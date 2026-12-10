@@ -21,6 +21,9 @@ const WAVE_SECS: f32 = 1.4;
 const AI_PERIOD: f32 = 0.45;
 /// A war ends after this many quiet weeks.
 const PEACE_AFTER: f32 = 30.0;
+/// The AI strikes the player no sooner than this many weeks after the latest
+/// fight between them, so a capture can be seen and defended.
+const PLAYER_RESPITE: [f32; 3] = [14.0, 8.0, 4.0];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Difficulty {
@@ -239,6 +242,13 @@ impl PlayState {
         self.wars
             .iter()
             .any(|w| (w.a == a && w.b == b) || (w.a == b && w.b == a))
+    }
+
+    fn fought_recently(&self, a: CountryId, b: CountryId) -> bool {
+        let respite = PLAYER_RESPITE[self.difficulty as usize];
+        self.wars.iter().any(|w| {
+            ((w.a == a && w.b == b) || (w.a == b && w.b == a)) && self.weeks - w.last < respite
+        })
     }
 
     fn declare(&mut self, a: CountryId, b: CountryId) {
@@ -494,6 +504,9 @@ impl PlayState {
                 continue;
             };
             let target = pair.2;
+            if target == player && self.fought_recently(c, player) {
+                continue;
+            }
             // a grace period for the player on lower difficulties
             if target == player && !self.at_war(c, player) {
                 let grace = match self.difficulty {
@@ -513,11 +526,9 @@ impl PlayState {
             return;
         }
         for _ in 0..3 {
-            let (from, to) = options[(self.random() * options.len() as f32) as usize % options.len()];
-            let (a, b) = (
-                &pack.provinces[from as usize],
-                &pack.provinces[to as usize],
-            );
+            let (from, to) =
+                options[(self.random() * options.len() as f32) as usize % options.len()];
+            let (a, b) = (&pack.provinces[from as usize], &pack.provinces[to as usize]);
             let width = (b.bbox.width().min(b.bbox.height()) * 0.8).clamp(0.3, 5.0);
             // very long hops (across oceans, around the date line) are skipped
             if (a.label[0] - b.label[0]).abs() > 40.0 {

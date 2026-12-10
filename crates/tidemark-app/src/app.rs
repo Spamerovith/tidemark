@@ -4,6 +4,7 @@ use tidemark_core::pack::NO_COUNTRY;
 use tidemark_core::state::{Changed, MapState};
 
 use crate::actions::Action;
+use crate::app_play::{Drawing, Wave};
 use crate::camera::Camera;
 use crate::game::{self, Mode, Session, Settings, Tool, World};
 use crate::gpu::Gpu;
@@ -33,6 +34,14 @@ pub struct Core {
     pub selection_dirty: bool,
     pub exit_requested: bool,
     pub updater: Updater,
+    /// Provinces were cut or restored: meshes need a rebuild.
+    pub geometry_dirty: bool,
+    /// The AI cut provinces and the meshes are not rebuilt yet.
+    pub cuts_pending: bool,
+    pub rebuild_wait: f32,
+    pub warn_wait: f32,
+    pub drawing: Option<Drawing>,
+    pub waves: Vec<Wave>,
 }
 
 impl Core {
@@ -58,6 +67,12 @@ impl Core {
             gpu_dirty: Vec::new(),
             selection_dirty: true,
             exit_requested: false,
+            geometry_dirty: false,
+            cuts_pending: false,
+            rebuild_wait: 0.0,
+            warn_wait: 0.0,
+            drawing: None,
+            waves: Vec::new(),
             updater: {
                 let mut u = Updater::default();
                 u.start_check();
@@ -89,7 +104,7 @@ impl Core {
         }
     }
 
-    fn mark(&mut self, ch: &Changed) {
+    pub(crate) fn mark(&mut self, ch: &Changed) {
         if !ch.countries.is_empty() {
             self.gpu_dirty_all = true;
         }
@@ -98,8 +113,12 @@ impl Core {
 
     // ------------------------------------------------------------ sessions
 
-    fn open_session(&mut self, s: Session, camera: Option<[f32; 3]>) {
+    pub(crate) fn open_session(&mut self, s: Session, camera: Option<[f32; 3]>) {
         self.session = Some(s);
+        self.geometry_dirty = true;
+        self.cuts_pending = false;
+        self.drawing = None;
+        self.waves.clear();
         self.gpu_dirty_all = true;
         self.selection_dirty = true;
         match camera {
@@ -127,7 +146,7 @@ impl Core {
             if let Some(r) = game::read_save(Mode::Editor) {
                 match r {
                     Ok(g) => {
-                        let s = Session::from_save(&self.world, &g);
+                        let s = Session::from_save(&mut self.world, &g);
                         self.open_session(s, Some(g.camera));
                         return;
                     }
@@ -135,13 +154,15 @@ impl Core {
                 }
             }
         }
-        let s = Session::new(&self.world, mode);
+        self.world.restore(&[]);
+        let mut s = Session::new(&self.world, mode);
+        s.difficulty = self.settings.difficulty;
         self.open_session(s, None);
     }
 
     fn continue_latest(&mut self) {
         if let Some(g) = game::latest_save() {
-            let s = Session::from_save(&self.world, &g);
+            let s = Session::from_save(&mut self.world, &g);
             self.open_session(s, Some(g.camera));
         }
     }
@@ -179,7 +200,30 @@ impl Core {
             Action::Play => self.start(Mode::Play),
             Action::Editor => self.start(Mode::Editor),
             Action::Continue => self.continue_latest(),
-            Action::Scenarios => self.ui.toast(tr("toast.scenarios_stage")),
+            Action::Scenarios => self.ui.push(Overlay::Scenarios),
+            Action::CloseScenarios => {
+                self.ui.pop();
+            }
+            Action::StartScenario(i) => self.start_scenario(i as usize),
+            Action::CycleDifficulty => {
+                self.settings.difficulty = self.settings.difficulty.next();
+                self.settings.store();
+            }
+            Action::CycleSpeed => {
+                if let Some(s) = &mut self.session {
+                    s.speed = (s.speed + 1) % 4;
+                }
+            }
+            Action::CycleBrush => {
+                if let Some(s) = &mut self.session {
+                    s.brush = (s.brush + 1) % 3;
+                    s.tool = Tool::Wave;
+                }
+            }
+            Action::KeepPlaying => self.keep_playing(),
+            Action::NewCountry => self.new_country(),
+            Action::CycleColor => self.cycle_color(),
+            Action::Annex => self.annex(),
             Action::OpenSettings => {
                 self.sync_toggles();
                 self.ui.push(Overlay::Settings)
@@ -208,10 +252,25 @@ impl Core {
                 }
                 self.ui.go(Screen::Menu);
                 self.selection_dirty = true;
+                self.session = None;
+                self.drawing = None;
+                self.waves.clear();
+                self.world.restore(&[]);
+                self.geometry_dirty = true;
+                self.gpu_dirty_all = true;
             }
             Action::ToolSelect => self.set_tool(Tool::Select),
             Action::ToolPaint => self.set_tool(Tool::Paint),
-            Action::ToolWave => self.ui.toast(tr("toast.wave_stage")),
+            Action::ToolWave => {
+                let ready = self.session.as_ref().is_some_and(|s| s.active.is_some());
+                if ready {
+                    self.set_tool(Tool::Wave);
+                    self.select(None);
+                    self.ui.toast(tr("wave.how"));
+                } else {
+                    self.ui.toast(tr("toast.choose_first"));
+                }
+            }
             Action::ToolLayers => {
                 if self.ui.top() == Some(Overlay::Layers) {
                     self.ui.pop();
@@ -225,6 +284,7 @@ impl Core {
             }
             Action::CloseCard => self.select(None),
             Action::MakeActive => {
+                let mut started = false;
                 if let Some(s) = &mut self.session {
                     if let Some(p) = s.selected {
                         let o = s.owner_of(p);
@@ -237,11 +297,20 @@ impl Core {
                                     s.tool = Tool::Paint;
                                     trf("toast.active", &[&name])
                                 }
-                                Mode::Play => trf("toast.playing_as", &[&name]),
+                                Mode::Play => {
+                                    if s.play.is_none() {
+                                        s.begin_play(&self.world, o);
+                                        started = true;
+                                    }
+                                    trf("wave.start", &[&name])
+                                }
                             };
                             self.ui.toast(msg);
                         }
                     }
+                }
+                if started {
+                    self.select(None);
                 }
             }
             Action::Undo | Action::Redo => {
@@ -363,7 +432,7 @@ impl Core {
         }
     }
 
-    fn select(&mut self, p: Option<u32>) {
+    pub(crate) fn select(&mut self, p: Option<u32>) {
         if let Some(s) = &mut self.session {
             if s.selected != p {
                 s.selected = p;
@@ -439,6 +508,7 @@ impl Core {
         self.poll_updates();
         let mut busy =
             self.ui.tick(dt) || self.updater.busy() && self.ui.top() == Some(Overlay::Update);
+        busy |= self.tick_game(dt);
         if self.ui.screen == Screen::Map {
             busy |= self.camera.tick(dt);
         }
@@ -472,6 +542,12 @@ impl Core {
             session: self.session.as_ref(),
             settings: &self.settings,
             updater: &self.updater,
+            camera: match self.ui.screen {
+                Screen::Menu => &self.menu_camera,
+                Screen::Map => &self.camera,
+            },
+            drawing: self.drawing.as_ref(),
+            waves: &self.waves,
             size,
             dpr,
         };
@@ -481,6 +557,11 @@ impl Core {
 
     /// Push pending state changes to the GPU.
     pub fn sync_gpu(&mut self, gpu: &Gpu, r: &mut Renderer) {
+        if self.geometry_dirty {
+            r.map.rebuild_geometry(&gpu.device, &self.world.pack);
+            self.geometry_dirty = false;
+            self.selection_dirty = true;
+        }
         if self.gpu_dirty_all {
             let st = self.state().clone();
             r.map.refresh_all(&gpu.queue, &st);

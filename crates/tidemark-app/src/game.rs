@@ -5,7 +5,10 @@ use serde::{Deserialize, Serialize};
 use tidemark_core::geom::P2;
 use tidemark_core::index::HitIndex;
 use tidemark_core::pack::{WorldPack, NO_COUNTRY};
+use tidemark_core::rules::{Difficulty, Goal, PlayState};
 use tidemark_core::save::SaveGame;
+use tidemark_core::scenario::Scenario;
+use tidemark_core::split::{self, Cut};
 use tidemark_core::state::{Changed, CountryId, History, MapState};
 
 use crate::platform;
@@ -15,6 +18,8 @@ pub struct World {
     pub pack: WorldPack,
     pub pack_id: String,
     pub index: HitIndex,
+    /// The pack as loaded, before any province was cut.
+    pristine: WorldPack,
 }
 
 impl World {
@@ -29,10 +34,29 @@ impl World {
             pack.countries.len()
         );
         Ok(World {
+            pristine: pack.clone(),
             pack,
             pack_id,
             index,
         })
+    }
+
+    /// Drop all cuts, then replay the given ones. Returns true if the
+    /// geometry differs from what it was before.
+    pub fn restore(&mut self, cuts: &[Cut]) -> bool {
+        let was_cut = self.pack.provinces.len() != self.pristine.provinces.len();
+        if !was_cut && cuts.is_empty() {
+            return false;
+        }
+        self.pack = self.pristine.clone();
+        split::replay(&mut self.pack, cuts);
+        self.reindex();
+        true
+    }
+
+    /// Rebuild the tap index after the geometry changed.
+    pub fn reindex(&mut self) {
+        self.index = HitIndex::build(&self.pack);
     }
 
     pub fn hit(&self, p: P2) -> Option<u32> {
@@ -70,7 +94,10 @@ impl Mode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
     Select,
+    /// Editor: tap or drag to repaint whole provinces.
     Paint,
+    /// Draw a line: the wave takes the strip (in the editor, for free).
+    Wave,
 }
 
 pub struct Session {
@@ -81,6 +108,20 @@ pub struct Session {
     pub selected: Option<u32>,
     pub tool: Tool,
     pub dirty: bool,
+    /// Province splits made so far.
+    pub cuts: Vec<Cut>,
+    /// The running game (play mode, once a country is chosen).
+    pub play: Option<PlayState>,
+    /// Game speed: 0 = paused.
+    pub speed: u8,
+    /// Stroke width preset: 0..=2.
+    pub brush: u8,
+    /// Era shown to the player.
+    pub era: String,
+    /// Goal and year for a game that has not started yet.
+    pub goal: Goal,
+    pub year: u32,
+    pub difficulty: Difficulty,
     /// Current area per country (km²).
     pub country_area: Vec<f32>,
     /// Province count per country.
@@ -90,6 +131,7 @@ pub struct Session {
 }
 
 impl Session {
+    /// A session on the untouched map. The world must not contain cuts.
     pub fn new(world: &World, mode: Mode) -> Session {
         let state = MapState::from_pack(&world.pack);
         let mut s = Session {
@@ -100,12 +142,48 @@ impl Session {
             selected: None,
             tool: Tool::Select,
             dirty: false,
+            cuts: Vec::new(),
+            play: None,
+            speed: 1,
+            brush: 1,
+            era: tr("era.today").into(),
+            goal: Goal::Free,
+            year: 2026,
+            difficulty: Difficulty::Normal,
             country_area: Vec::new(),
             country_provinces: Vec::new(),
             country_label: Vec::new(),
         };
         s.recount(world);
         s
+    }
+
+    pub fn scenario(world: &World, sc: &Scenario, difficulty: Difficulty) -> Session {
+        let mut s = Session::new(world, Mode::Play);
+        s.state = sc.build(&world.pack);
+        s.era = sc.name.split(" · ").next().unwrap_or(sc.name).into();
+        s.goal = sc.goal;
+        s.year = sc.year;
+        s.difficulty = difficulty;
+        s.recount(world);
+        s
+    }
+
+    /// Choose the player's country and start the clock.
+    pub fn begin_play(&mut self, world: &World, country: CountryId) {
+        self.active = Some(country);
+        self.play = Some(PlayState::new(
+            &world.pack,
+            &self.state,
+            country,
+            self.difficulty,
+            self.goal,
+            self.year,
+            now_secs(),
+        ));
+        self.tool = Tool::Wave;
+        self.speed = 1;
+        self.dirty = true;
     }
 
     /// Recompute per-country aggregates after ownership changes.
@@ -167,7 +245,9 @@ impl Session {
         let mut g = SaveGame::capture(&world.pack, &world.pack_id, &self.state);
         g.saved_at = now;
         g.mode = self.mode.key().into();
-        g.era = tr("era.today").into();
+        g.era = self.era.clone();
+        g.cuts = self.cuts.clone();
+        g.play = self.play.clone();
         g.active_country = self
             .active
             .map(|c| self.state.countries[c as usize].tag.clone());
@@ -175,12 +255,14 @@ impl Session {
         g
     }
 
-    pub fn from_save(world: &World, g: &SaveGame) -> Session {
+    /// Load a save, replaying its cuts onto the world.
+    pub fn from_save(world: &mut World, g: &SaveGame) -> Session {
         let mode = if g.mode == "play" {
             Mode::Play
         } else {
             Mode::Editor
         };
+        world.restore(&g.cuts);
         let (state, rep) = g.restore(&world.pack);
         if !rep.unknown_provinces.is_empty() || !rep.unknown_countries.is_empty() {
             log::warn!(
@@ -191,6 +273,17 @@ impl Session {
         }
         let mut s = Session::new(world, mode);
         s.state = state;
+        s.cuts = g.cuts.clone();
+        s.play = g.play.clone();
+        if !g.era.is_empty() {
+            s.era = g.era.clone();
+        }
+        if let Some(p) = &s.play {
+            s.goal = p.goal;
+            s.year = p.start_year;
+            s.difficulty = p.difficulty;
+            s.tool = Tool::Wave;
+        }
         s.active = g
             .active_country
             .as_deref()
@@ -231,6 +324,7 @@ pub struct Settings {
     pub show_labels: bool,
     pub show_province_borders: bool,
     pub hints_seen: bool,
+    pub difficulty: Difficulty,
 }
 
 impl Default for Settings {
@@ -239,6 +333,7 @@ impl Default for Settings {
             show_labels: true,
             show_province_borders: true,
             hints_seen: false,
+            difficulty: Difficulty::Normal,
         }
     }
 }

@@ -185,8 +185,31 @@ pub fn build_lines<'a>(
     (v, idx)
 }
 
+/// Texture rows: enough for every province the map can be cut into.
 fn tex_rows(n: usize) -> u32 {
-    (n as u32).div_ceil(TEX_W).max(1)
+    (n.max(tidemark_core::rules::MAX_PROVINCES) as u32 + 384).div_ceil(TEX_W)
+}
+
+fn build_lods(device: &wgpu::Device, pack: &WorldPack) -> Vec<LodGpu> {
+    pack.lods
+        .iter()
+        .map(|l| {
+            let fv: Vec<FillVert> = l
+                .verts
+                .iter()
+                .zip(&l.vert_prov)
+                .map(|(p, &prov)| FillVert { p: *p, prov })
+                .collect();
+            let fill = mesh(device, "fill", bytemuck::cast_slice(&fv), &l.indices);
+            let (lv, li) = build_lines(l.borders.iter().map(|b| (l.arc_points(b), b.a, b.b)));
+            let lines = mesh(device, "borders", bytemuck::cast_slice(&lv), &li);
+            LodGpu {
+                tolerance: l.tolerance,
+                fill,
+                lines,
+            }
+        })
+        .collect()
 }
 
 impl MapGfx {
@@ -392,26 +415,7 @@ impl MapGfx {
             cache: None,
         });
 
-        let lods = pack
-            .lods
-            .iter()
-            .map(|l| {
-                let fv: Vec<FillVert> = l
-                    .verts
-                    .iter()
-                    .zip(&l.vert_prov)
-                    .map(|(p, &prov)| FillVert { p: *p, prov })
-                    .collect();
-                let fill = mesh(device, "fill", bytemuck::cast_slice(&fv), &l.indices);
-                let (lv, li) = build_lines(l.borders.iter().map(|b| (l.arc_points(b), b.a, b.b)));
-                let lines = mesh(device, "borders", bytemuck::cast_slice(&lv), &li);
-                LodGpu {
-                    tolerance: l.tolerance,
-                    fill,
-                    lines,
-                }
-            })
-            .collect();
+        let lods = build_lods(device, pack);
 
         let mut g = MapGfx {
             fill_pipe,
@@ -432,9 +436,15 @@ impl MapGfx {
         g
     }
 
+    /// Re-create the meshes after provinces were cut or restored.
+    pub fn rebuild_geometry(&mut self, device: &wgpu::Device, pack: &WorldPack) {
+        self.lods = build_lods(device, pack);
+        self.selection = None;
+    }
+
     /// Re-upload every province colour and owner (after load or colour edits).
     pub fn refresh_all(&mut self, queue: &wgpu::Queue, state: &MapState) {
-        for (i, &o) in state.owners.iter().enumerate() {
+        for (i, &o) in state.owners.iter().enumerate().take(self.colors.len()) {
             self.colors[i] = fill_color(o, state);
             self.owners[i] = if o == NO_COUNTRY { NONE } else { o as u32 };
         }

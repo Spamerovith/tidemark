@@ -16,5 +16,6 @@ pub mod palette;
 pub mod projection;
 pub mod rules;
 pub mod save;
+pub mod scenario;
 pub mod split;
 pub mod state;
