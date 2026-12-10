@@ -95,11 +95,19 @@ mod imp {
         env: &mut jni::JNIEnv<'a>,
         activity: &jni::objects::JObject,
     ) -> Result<jni::objects::JClass<'a>, jni::errors::Error> {
+        app_class(env, activity, "app.tidemark.Updater")
+    }
+
+    fn app_class<'a>(
+        env: &mut jni::JNIEnv<'a>,
+        activity: &jni::objects::JObject,
+        class: &str,
+    ) -> Result<jni::objects::JClass<'a>, jni::errors::Error> {
         // FindClass from a native thread only sees system classes: use the app's class loader.
         let loader = env
             .call_method(activity, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?
             .l()?;
-        let name = env.new_string("app.tidemark.Updater")?;
+        let name = env.new_string(class)?;
         let cls = env
             .call_method(
                 &loader,
@@ -208,6 +216,97 @@ mod imp {
         .unwrap_or(-1)
     }
 
+    // ------------------------------------------------------------ extras (Java helper app.tidemark.Extras)
+
+    const EXTRAS: &str = "app.tidemark.Extras";
+
+    /// Open a text input dialog; the answer arrives through [`take_text`].
+    pub fn prompt_text(title: &str, initial: &str) -> bool {
+        with_activity(|env, act| {
+            let cls = app_class(env, act, EXTRAS)?;
+            let t = env.new_string(title)?;
+            let i = env.new_string(initial)?;
+            env.call_static_method(
+                &cls,
+                "prompt",
+                "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;)V",
+                &[
+                    jni::objects::JValue::Object(act),
+                    jni::objects::JValue::Object(&t),
+                    jni::objects::JValue::Object(&i),
+                ],
+            )?;
+            Ok(())
+        })
+        .map_err(|e| log::warn!("prompt: {e}"))
+        .is_ok()
+    }
+
+    /// `Some("")` means the dialog was cancelled.
+    pub fn take_text() -> Option<String> {
+        with_activity(|env, act| {
+            let cls = app_class(env, act, EXTRAS)?;
+            let r = env
+                .call_static_method(&cls, "takeText", "()Ljava/lang/String;", &[])?
+                .l()?;
+            jstring_opt(env, r)
+        })
+        .ok()
+        .flatten()
+    }
+
+    pub fn set_clipboard(text: &str) -> bool {
+        with_activity(|env, act| {
+            let cls = app_class(env, act, EXTRAS)?;
+            let t = env.new_string(text)?;
+            env.call_static_method(
+                &cls,
+                "copy",
+                "(Landroid/app/Activity;Ljava/lang/String;)Z",
+                &[
+                    jni::objects::JValue::Object(act),
+                    jni::objects::JValue::Object(&t),
+                ],
+            )?
+            .z()
+        })
+        .map_err(|e| log::warn!("copy: {e}"))
+        .unwrap_or(false)
+    }
+
+    pub fn get_clipboard() -> Option<String> {
+        with_activity(|env, act| {
+            let cls = app_class(env, act, EXTRAS)?;
+            let r = env
+                .call_static_method(
+                    &cls,
+                    "paste",
+                    "(Landroid/app/Activity;)Ljava/lang/String;",
+                    &[jni::objects::JValue::Object(act)],
+                )?
+                .l()?;
+            jstring_opt(env, r)
+        })
+        .ok()
+        .flatten()
+    }
+
+    pub fn play_sound(sound: super::Sound) {
+        let r = with_activity(|env, act| {
+            let cls = app_class(env, act, EXTRAS)?;
+            env.call_static_method(
+                &cls,
+                "sound",
+                "(I)V",
+                &[jni::objects::JValue::Int(sound as i32)],
+            )?;
+            Ok(())
+        });
+        if let Err(e) = r {
+            log::warn!("sound: {e}");
+        }
+    }
+
     /// Wake the main loop from a background thread.
     pub fn update_wake() {
         if let Some(a) = app() {
@@ -291,6 +390,26 @@ mod imp {
 
 #[cfg(not(target_os = "android"))]
 mod imp {
+    /// No text dialogs on desktop.
+    pub fn prompt_text(_title: &str, _initial: &str) -> bool {
+        false
+    }
+
+    pub fn take_text() -> Option<String> {
+        None
+    }
+
+    /// On desktop the "clipboard" is a file next to the saves.
+    pub fn set_clipboard(text: &str) -> bool {
+        super::write_atomic(&super::user_file("clipboard.json"), text.as_bytes()).is_ok()
+    }
+
+    pub fn get_clipboard() -> Option<String> {
+        std::fs::read_to_string(super::user_file("clipboard.json")).ok()
+    }
+
+    pub fn play_sound(_sound: super::Sound) {}
+
     use std::path::PathBuf;
 
     pub fn init_logging() {
@@ -340,6 +459,15 @@ mod imp {
 }
 
 pub use imp::*;
+
+/// Short sounds (Android only).
+#[derive(Clone, Copy, Debug)]
+pub enum Sound {
+    Attack = 0,
+    Alarm = 1,
+    Victory = 2,
+    Defeat = 3,
+}
 
 /// Write a file atomically (temp file + rename), creating the directory.
 pub fn write_atomic(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {

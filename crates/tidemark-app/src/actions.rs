@@ -29,6 +29,10 @@ pub enum Action {
     NewCountry,
     CycleColor,
     Annex,
+    Rename,
+    ExportMap,
+    ImportMap,
+    ToggleSound,
     // overlays
     Resume,
     Save,

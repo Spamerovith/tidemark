@@ -325,6 +325,7 @@ pub struct Settings {
     pub show_province_borders: bool,
     pub hints_seen: bool,
     pub difficulty: Difficulty,
+    pub sound: bool,
 }
 
 impl Default for Settings {
@@ -334,6 +335,7 @@ impl Default for Settings {
             show_province_borders: true,
             hints_seen: false,
             difficulty: Difficulty::Normal,
+            sound: true,
         }
     }
 }

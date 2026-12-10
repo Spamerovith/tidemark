@@ -42,6 +42,8 @@ pub struct Core {
     pub warn_wait: f32,
     pub drawing: Option<Drawing>,
     pub waves: Vec<Wave>,
+    /// Country waiting for a new name from the text dialog.
+    pub renaming: Option<u16>,
 }
 
 impl Core {
@@ -73,6 +75,7 @@ impl Core {
             warn_wait: 0.0,
             drawing: None,
             waves: Vec::new(),
+            renaming: None,
             updater: {
                 let mut u = Updater::default();
                 u.start_check();
@@ -224,6 +227,14 @@ impl Core {
             Action::NewCountry => self.new_country(),
             Action::CycleColor => self.cycle_color(),
             Action::Annex => self.annex(),
+            Action::Rename => self.rename_selected(),
+            Action::ExportMap => self.export_map(),
+            Action::ImportMap => self.import_map(),
+            Action::ToggleSound => {
+                self.settings.sound = !self.settings.sound;
+                self.settings.store();
+                self.sync_toggles();
+            }
             Action::OpenSettings => {
                 self.sync_toggles();
                 self.ui.push(Overlay::Settings)
@@ -424,6 +435,7 @@ impl Core {
         self.ui
             .set_toggle(Action::ToggleProvinceBorders, s.show_province_borders);
         self.ui.set_toggle(Action::ToggleHints, !s.hints_seen);
+        self.ui.set_toggle(Action::ToggleSound, s.sound);
     }
 
     fn set_tool(&mut self, t: Tool) {

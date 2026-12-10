@@ -51,7 +51,17 @@
 
     "editor.new_country": "Новая",
     "editor.color": "Цвет",
-    "editor.annex": "Всю",
+    "editor.annex": "Забрать",
+    "editor.rename": "Имя",
+    "editor.rename_title": "Название страны",
+    "editor.rename_unavailable": "Переименование доступно только на телефоне",
+    "editor.export": "Скопировать карту",
+    "editor.import": "Вставить карту",
+    "editor.exported": "Карта скопирована как текст — её можно переслать",
+    "editor.export_failed": "Не удалось скопировать карту",
+    "editor.imported": "Карта загружена",
+    "editor.import_failed": "В буфере обмена нет карты Tidemark",
+    "settings.sound": "Звук",
     "editor.country_name": "Новая страна {0}",
     "era.today": "Сегодня",
 

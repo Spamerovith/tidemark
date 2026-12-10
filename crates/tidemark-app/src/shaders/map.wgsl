@@ -103,10 +103,13 @@ fn vs_line(
         if (!coast) {
             ob = textureLoad(prov_owner, texel(ab.y), 0).r;
         }
+        // 0 when zoomed far out, 1 close up: jagged coasts (fjords) would
+        // otherwise turn the lines into fur
+        let near = clamp((1.0 / (view.upp * view.dpr) - 6.0) / 30.0, 0.0, 1.0);
         if (mode == 0u) {
             if (coast) {
-                w = 1.1;
-                col = vec4<f32>(0.47, 0.67, 0.86, 0.42);
+                w = mix(0.8, 1.1, near);
+                col = vec4<f32>(0.47, 0.67, 0.86, mix(0.22, 0.42, near));
             } else if (oa != ob) {
                 w = 1.15;
                 col = vec4<f32>(0.75, 0.82, 0.92, 0.40);
@@ -115,9 +118,9 @@ fn vs_line(
                 col = vec4<f32>(0.75, 0.82, 0.92, 0.17 * view.prov_alpha);
             }
         } else if (coast) {
-            w = 6.0;
+            w = mix(3.0, 6.0, near);
             soft = 1.0;
-            col = vec4<f32>(0.47, 0.67, 0.86, 0.11);
+            col = vec4<f32>(0.47, 0.67, 0.86, mix(0.025, 0.11, near));
         }
     } else if (mode == 2u) {
         w = 12.0;

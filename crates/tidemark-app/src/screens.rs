@@ -324,6 +324,18 @@ fn map_gradients(layer: &mut Layer, size: [f32; 2], dpr: f32) {
     ));
 }
 
+/// Compact text button; several share one row.
+fn chip_btn(label: &str, a: Action) -> El {
+    El::row()
+        .height(40.0)
+        .center()
+        .grow()
+        .solid(theme::BUTTON, 13.0)
+        .border(1.0, theme::BUTTON_BORDER)
+        .on(a)
+        .child(El::text(label, 13.0, 700, theme::TEXT))
+}
+
 fn dock_btn(icon: Icon, label: &str, active: bool, a: Action) -> El {
     let fg = if active {
         theme::ACCENT_INK
@@ -508,24 +520,14 @@ pub fn build_map(ui: &Ui, v: &View) -> El {
             );
         }
         if s.mode == Mode::Editor {
-            let mut tools = El::row().gap(8.0).style(|st| st.margin.right = length(8.0));
-            tools = tools.child(
-                secondary_btn(
-                    Icon::Flag,
-                    tr("editor.new_country"),
-                    40.0,
-                    Action::NewCountry,
-                )
-                .grow(),
-            );
+            let mut tools = El::row().gap(6.0).style(|st| st.margin.right = length(8.0));
+            tools = tools.child(chip_btn(tr("editor.new_country"), Action::NewCountry));
             if owner != NO_COUNTRY {
-                tools = tools.child(
-                    secondary_btn(Icon::Brush, tr("editor.color"), 40.0, Action::CycleColor).grow(),
-                );
+                tools = tools
+                    .child(chip_btn(tr("editor.rename"), Action::Rename))
+                    .child(chip_btn(tr("editor.color"), Action::CycleColor));
                 if s.active.is_some() && s.active != Some(owner) {
-                    tools = tools.child(
-                        secondary_btn(Icon::Check, tr("editor.annex"), 40.0, Action::Annex).grow(),
-                    );
+                    tools = tools.child(chip_btn(tr("editor.annex"), Action::Annex));
                 }
             }
             card = card.child(tools);
@@ -693,13 +695,21 @@ pub fn build_overlay(ui: &Ui, v: &View, o: Overlay) -> El {
                     52.0,
                     Action::OpenSettings,
                 ))
+                .children(if v.session.is_some_and(|s| s.mode == Mode::Editor) {
+                    vec![
+                        secondary_btn(Icon::Layers, tr("editor.export"), 52.0, Action::ExportMap),
+                        secondary_btn(Icon::Download, tr("editor.import"), 52.0, Action::ImportMap),
+                    ]
+                } else {
+                    vec![]
+                })
                 .child(secondary_btn(
                     Icon::Home,
                     tr("pause.exit"),
                     52.0,
                     Action::ExitToMenu,
                 ));
-            let top = (v.size[1] * 0.5 - 170.0 + (1.0 - k) * 20.0).max(ui.insets[0] + 12.0);
+            let top = (v.size[1] * 0.5 - 230.0 + (1.0 - k) * 20.0).max(ui.insets[0] + 12.0);
             root = root
                 .child(backdrop(v.size, k))
                 .child(sh.abs(Some(top), None, None, Some(left)));
@@ -727,6 +737,12 @@ pub fn build_overlay(ui: &Ui, v: &View, o: Overlay) -> El {
                     Action::ToggleHints,
                     !s.hints_seen,
                 ))
+                .child(toggle_row(
+                    ui,
+                    tr("settings.sound"),
+                    Action::ToggleSound,
+                    s.sound,
+                ))
                 .child(
                     El::row()
                         .height(52.0)
@@ -746,7 +762,7 @@ pub fn build_overlay(ui: &Ui, v: &View, o: Overlay) -> El {
                     )
                     .style(|s| s.margin.top = length(6.0)),
                 );
-            let top = (v.size[1] * 0.5 - 200.0 + (1.0 - k) * 20.0).max(ui.insets[0] + 12.0);
+            let top = (v.size[1] * 0.5 - 230.0 + (1.0 - k) * 20.0).max(ui.insets[0] + 12.0);
             root = root
                 .child(backdrop(v.size, k))
                 .child(sh.abs(Some(top), None, None, Some(left)));

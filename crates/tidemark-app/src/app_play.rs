@@ -3,13 +3,15 @@
 use tidemark_core::geom::P2;
 use tidemark_core::pack::NO_COUNTRY;
 use tidemark_core::palette;
-use tidemark_core::rules::{AttackError, Goal};
+use tidemark_core::rules::{AttackError, Goal, Outcome, MAX_PROVINCES};
+use tidemark_core::save::SaveGame;
 use tidemark_core::scenario;
 use tidemark_core::split::{self, Cut, Stroke};
 use tidemark_core::state::{Changed, CountryState, Edit};
 
 use crate::app::Core;
-use crate::game::{Mode, Session, Tool};
+use crate::game::{self, Mode, Session, Tool};
+use crate::platform::{self, Sound};
 use crate::screens::{Overlay, Screen};
 use crate::strings::{tr, trf};
 
@@ -185,16 +187,24 @@ impl Core {
             }
         }
         self.waves.push(wave);
+        self.sound(Sound::Attack);
         self.select(None);
+    }
+
+    fn sound(&self, s: Sound) {
+        if self.settings.sound {
+            platform::play_sound(s);
+        }
     }
 
     /// Advance the running game and wave animations. True while they move.
     pub fn tick_game(&mut self, dt: f32) -> bool {
+        self.poll_rename();
         for w in &mut self.waves {
             w.t += dt / 1.4;
         }
         self.waves.retain(|w| w.t < 1.15);
-        let mut busy = !self.waves.is_empty() || self.drawing.is_some();
+        let mut busy = !self.waves.is_empty() || self.drawing.is_some() || self.renaming.is_some();
         self.rebuild_wait = (self.rebuild_wait - dt).max(0.0);
         self.warn_wait = (self.warn_wait - dt).max(0.0);
 
@@ -247,17 +257,25 @@ impl Core {
             s.apply_changed(&self.world, &ch);
             self.gpu_dirty.extend_from_slice(&ch.provinces);
         }
+        let mut alarm = false;
         if let Some(&enemy) = tick.attacked_by.first() {
             if self.warn_wait == 0.0 {
                 self.warn_wait = 10.0;
                 let name = s.country_name(enemy).to_string();
                 self.ui.toast(trf("wave.attacked", &[&name]));
+                alarm = true;
             }
         }
         if outcome.is_some() {
             s.dirty = true;
             self.drawing = None;
             self.ui.push(Overlay::Outcome);
+        }
+        match outcome {
+            Some(Outcome::Victory) => self.sound(Sound::Victory),
+            Some(_) => self.sound(Sound::Defeat),
+            None if alarm => self.sound(Sound::Alarm),
+            None => {}
         }
         busy
     }
@@ -310,6 +328,75 @@ impl Core {
         s.tool = Tool::Paint;
         self.gpu_dirty_all = true;
         self.ui.toast(trf("toast.active", &[&name]));
+    }
+
+    /// Editor: ask for a new name for the selected country.
+    pub fn rename_selected(&mut self) {
+        let Some(s) = &self.session else { return };
+        let Some(c) = s.selected.map(|p| s.owner_of(p)) else {
+            return;
+        };
+        if c == NO_COUNTRY {
+            return;
+        }
+        if platform::prompt_text(tr("editor.rename_title"), s.country_name(c)) {
+            self.renaming = Some(c);
+        } else {
+            self.ui.toast(tr("editor.rename_unavailable"));
+        }
+    }
+
+    fn poll_rename(&mut self) {
+        let Some(c) = self.renaming else { return };
+        let Some(text) = platform::take_text() else {
+            return;
+        };
+        self.renaming = None;
+        let name = text.trim();
+        if let Some(s) = &mut self.session {
+            if !name.is_empty() && (c as usize) < s.state.countries.len() {
+                s.state.countries[c as usize].name = name.to_string();
+                s.dirty = true;
+            }
+        }
+    }
+
+    /// Editor: put the whole map on the clipboard as text.
+    pub fn export_map(&mut self) {
+        let Some(s) = &self.session else { return };
+        let g = s.to_save(&self.world, [0.0, 0.0, 0.0], game::now_secs());
+        let key = if platform::set_clipboard(&g.to_json()) {
+            "editor.exported"
+        } else {
+            "editor.export_failed"
+        };
+        self.ui.pop();
+        self.ui.toast(tr(key));
+    }
+
+    /// Editor: replace the map with one from the clipboard.
+    pub fn import_map(&mut self) {
+        let parsed = platform::get_clipboard().and_then(|t| SaveGame::from_json(t.trim()).ok());
+        self.ui.pop();
+        let Some(mut g) = parsed else {
+            self.ui.toast(tr("editor.import_failed"));
+            return;
+        };
+        g.mode = Mode::Editor.key().into();
+        g.play = None;
+        // a map cut into more pieces than the renderer holds is refused
+        let pieces: usize = g.cuts.iter().map(|c| c.provinces.len()).sum();
+        if pieces > MAX_PROVINCES.saturating_sub(self.world.pack.provinces.len()) {
+            self.ui.toast(tr("editor.import_failed"));
+            return;
+        }
+        let s = Session::from_save(&mut self.world, &g);
+        self.open_session(s, None);
+        if let Some(s) = &mut self.session {
+            s.dirty = true;
+        }
+        self.gpu_dirty_all = true;
+        self.ui.toast(tr("editor.imported"));
     }
 
     /// Editor: next colour for the selected country.

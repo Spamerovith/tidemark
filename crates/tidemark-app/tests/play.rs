@@ -154,4 +154,18 @@ fn full_game_flow() {
     assert_ne!(s.state.owners[..owners.len()], owners[..]);
     h.action(Action::Undo);
     shot(&mut h, "18-strip-undone");
+
+    // the map survives a trip through the clipboard
+    h.action(Action::Redo);
+    let s = h.core.session.as_ref().unwrap();
+    let (owners, countries) = (s.state.owners.clone(), s.state.countries.clone());
+    h.action(Action::Pause);
+    shot(&mut h, "19-editor-pause");
+    h.action(Action::ExportMap);
+    h.action(Action::Pause);
+    h.action(Action::ImportMap);
+    let s = h.core.session.as_ref().unwrap();
+    assert_eq!(s.state.owners, owners);
+    assert_eq!(s.state.countries, countries);
+    shot(&mut h, "20-imported");
 }
