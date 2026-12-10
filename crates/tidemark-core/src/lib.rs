@@ -11,6 +11,7 @@
 
 pub mod geom;
 pub mod index;
+pub mod military;
 pub mod pack;
 pub mod palette;
 pub mod projection;

@@ -26,6 +26,10 @@ type Shapes = Vec<Vec<Contour>>;
 pub struct Stroke {
     pub points: Vec<P2>,
     pub width: f32,
+    /// Also take everything the line encloses (closed from its end back to
+    /// its start), not only the strip along it.
+    #[serde(default)]
+    pub fill: bool,
 }
 
 /// One replayable split operation.
@@ -74,7 +78,17 @@ impl Stroke {
                 out.push(q);
             }
         }
-        Stroke { points: out, width }
+        Stroke {
+            points: out,
+            width,
+            fill: false,
+        }
+    }
+
+    /// The same stroke, taking the whole enclosed area.
+    pub fn filled(mut self) -> Stroke {
+        self.fill = true;
+        self
     }
 
     pub fn length(&self) -> f32 {
@@ -149,7 +163,19 @@ impl Stroke {
             return Vec::new();
         }
         let empty: Vec<Contour> = Vec::new();
-        parts.overlay(&empty, OverlayRule::Subject, FillRule::NonZero)
+        let strip = parts.overlay(&empty, OverlayRule::Subject, FillRule::NonZero);
+        if !self.fill || self.points.len() < 3 {
+            return strip;
+        }
+        let ring: Vec<Contour> = vec![self
+            .points
+            .iter()
+            .map(|p| [p[0] as f64, p[1] as f64])
+            .collect()];
+        let inside = ring.overlay(&empty, OverlayRule::Subject, FillRule::EvenOdd);
+        let a: Vec<Contour> = strip.into_iter().flatten().collect();
+        let b: Vec<Contour> = inside.into_iter().flatten().collect();
+        a.overlay(&b, OverlayRule::Union, FillRule::NonZero)
     }
 }
 
@@ -678,6 +704,18 @@ mod tests {
         let mut b = big_pack();
         replay(&mut b, &[cut]);
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn a_loop_takes_what_it_encloses() {
+        let p = big_pack();
+        // a U around the middle of the second square, back to the first
+        let u = Stroke::new(&[[5.0, 1.0], [19.0, 1.0], [19.0, 9.0], [5.0, 9.0]], 1.0);
+        let strip = cover(&p, &u, |i| i == 1);
+        let filled = cover(&p, &u.clone().filled(), |i| i == 1);
+        let share = |c: &[Cover]| c.iter().map(|c| c.fraction).sum::<f32>();
+        assert!(share(&strip) < 0.4, "{strip:?}");
+        assert!(share(&filled) > 0.75, "{filled:?}");
     }
 
     proptest! {
