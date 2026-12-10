@@ -4,6 +4,8 @@
 //! * [`index`] — spatial index for tapping provinces
 //! * [`state`] — ownership state, undoable edits
 //! * [`save`] — JSON save games
+//! * [`split`] — cutting provinces along a stroke
+//! * [`rules`] — play mode: power, attacks, AI, goals
 //! * [`geom`], [`projection`] — geometry helpers and the map projection
 //! * [`palette`] — the Midnight Atlas colours shared by data and app
 
@@ -12,5 +14,7 @@ pub mod index;
 pub mod pack;
 pub mod palette;
 pub mod projection;
+pub mod rules;
 pub mod save;
+pub mod split;
 pub mod state;
